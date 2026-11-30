@@ -29,6 +29,16 @@ The bar is the whole unit: 40 seconds, shared by every slot. Teenage Engineering
 
 This is not a backup squeal. It does not wipe the unit, and it does not store patterns. For each file, hold **record** and that same key, then press Play on Load. Play a melodic file into a key from 1–8, and a drum file into a key from 9–16. A quiet drum hit can be missed. Hold FX until the screen says `tri`, and trim that slice on the unit.
 
+## Design a part
+
+Open **Design**. Pick a Rhodes or a synth preset and move the knobs. The presets start in a lo-fi pocket: a suitcase electric piano, a short stab, a soft pad, a detuned saw pad, a soft resonant bass, and a sine sub.
+
+The grid is two bars. Press an empty cell and drag right to draw a note. Press a note to remove it. Notes stacked in the same column are a chord. Notes that start later are a riff. **Minor 7** and **Minor 9** stamp a chord you can edit. **Clear** empties the grid.
+
+The keys preview the tone. They do not write on the grid. **Listen** plays the grid. **Use in slot** bakes it into the pack. One drawn note becomes a scale on the PO-33, and key 5 plays the original pitch. A drawn chord or riff stays that shape on every key. A drum slot takes the first empty hit.
+
+Listen is not a transfer, and it does not change the computer's volume.
+
 ## Build
 
 Rust 1.87 or newer.
