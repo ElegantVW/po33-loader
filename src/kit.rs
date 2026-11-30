@@ -238,6 +238,36 @@ impl Pack {
         Ok(())
     }
 
+    /// Replaces every hit in a drum slot. The pack is unchanged when the new kit would pass 40 seconds.
+    pub fn replace_drum(&mut self, drum: usize, hits: Vec<Clip>) -> Result<(), PlaceError> {
+        if drum >= DRUM_SLOTS || hits.len() > PADS {
+            return Err(PlaceError::NoPad);
+        }
+        let lengths: Vec<u64> = hits.iter().map(Clip::frames).collect();
+        if lengths.iter().any(|frames| *frames == 0) {
+            return Err(PlaceError::TooBig {
+                clip_frames: 0,
+                room_frames: 0,
+            });
+        }
+        let audio: u64 = lengths.iter().copied().sum();
+        let gaps = lengths.len().saturating_sub(1) as u64 * GAP_FRAMES;
+        let kit_frames = audio + gaps;
+        let current = self.drums[drum].frames();
+        let others = self.frames().saturating_sub(current);
+        if others + kit_frames > MEMORY_FRAMES {
+            return Err(PlaceError::TooBig {
+                clip_frames: kit_frames,
+                room_frames: MEMORY_FRAMES.saturating_sub(others),
+            });
+        }
+        self.drums[drum] = Kit::new();
+        for (index, clip) in hits.into_iter().enumerate() {
+            self.drums[drum].pads[index] = Some(clip);
+        }
+        Ok(())
+    }
+
     pub fn try_place_hit(&mut self, drum: usize, hit: usize, clip: Clip) -> Result<(), PlaceError> {
         if drum >= DRUM_SLOTS {
             return Err(PlaceError::NoPad);

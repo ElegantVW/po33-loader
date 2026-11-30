@@ -15,6 +15,10 @@ use crate::kit::Pack;
 use crate::play::{Player, Snapshot};
 use crate::scan::{SoundFile, list_sounds};
 
+const CELL_W: f32 = 18.0;
+const CELL_H: f32 = 16.0;
+const LABEL_W: f32 = 58.0;
+
 #[derive(Default, Serialize, Deserialize)]
 struct Config {
     folder: Option<PathBuf>,
@@ -36,18 +40,43 @@ struct LoaderApp {
     pack_name: String,
     selected_slot: Option<usize>,
     note: Note,
-    sound: tone::Tone,
-    roll: tone::Roll,
+    clips: [tone::ClipDraft; 16],
     tempo: f32,
+    swing: f32,
+    tool: Tool,
+    grid: u8,
+    fold: bool,
     key_root: u8,
     design_slot: usize,
+    selection: Vec<usize>,
+    history: tone::History,
     gesture: Option<Gesture>,
+    before_edit: Option<tone::Roll>,
+    row_lock: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Copy)]
-struct Gesture {
-    index: usize,
-    pitch: u8,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Draw,
+    Select,
+}
+
+#[derive(Clone)]
+enum Gesture {
+    Draw {
+        index: usize,
+        pitch: u8,
+    },
+    Move {
+        origin_step: u8,
+        origin_pitch: u8,
+        base: tone::Roll,
+        indices: Vec<usize>,
+    },
+    Resize {
+        index: usize,
+        base: tone::Roll,
+    },
 }
 
 enum View {
@@ -86,12 +115,19 @@ impl LoaderApp {
             pack_name: "my-pack".to_string(),
             selected_slot: None,
             note: Note::None,
-            sound: tone::Tone::new(),
-            roll: tone::Roll::new(),
+            clips: std::array::from_fn(|_| tone::ClipDraft::default()),
             tempo: 86.0,
+            swing: 0.5,
+            tool: Tool::Draw,
+            grid: 1,
+            fold: false,
             key_root: 48,
             design_slot: 0,
+            selection: Vec::new(),
+            history: tone::History::new(),
             gesture: None,
+            before_edit: None,
+            row_lock: None,
             config,
         };
         app.reload_folder();
@@ -187,7 +223,7 @@ impl eframe::App for LoaderApp {
                     "Plays a soundpack out of the computer so a PO-33 can record the transfer."
                 }
                 View::Make => "Build a pack for all 16 slots. The bar is the unit's 40 seconds.",
-                View::Design => "Draw a Rhodes or a synth part. It lands in the same pack.",
+                View::Design => "Draw a clip for each slot. Space loops them together.",
             });
             ui.add_space(8.0);
 
@@ -487,7 +523,7 @@ impl LoaderApp {
         ui.add_space(10.0);
         ui.separator();
         ui.label("40 seconds is the whole PO-33. A full bar fills an empty unit. Sounds already stored leave less room.");
-        ui.label("Save writes one file per filled slot. Hold record and that same key, then play the file from Load. A melodic file goes in 1–8. A drum file goes in 9–16.");
+        ui.label("Save writes one file per filled slot, plus clips.json from Design. Hold record and that same key, then play the file from Load. A melodic file goes in 1–8. A drum file goes in 9–16.");
         ui.label(
             "This is not a backup. It does not wipe the unit, and it does not store patterns.",
         );
@@ -588,7 +624,10 @@ impl LoaderApp {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or("pack");
-                self.note = Note::Saved(format!("Saved {shown}."));
+                self.note = match tone::write_clips(path, self.tempo, self.swing, &self.clips) {
+                    Ok(()) => Note::Saved(format!("Saved {shown}.")),
+                    Err(err) => Note::Problem(err),
+                };
                 self.reload_folder();
                 if let Some(file) = self.files.iter().find(|file| file.path.starts_with(path)) {
                     self.selected = Some(file.path.clone());
@@ -601,6 +640,7 @@ impl LoaderApp {
 
 impl LoaderApp {
     fn design_view(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        self.design_keys(ui);
         self.play_computer_keys(ui);
         egui::ScrollArea::vertical()
             .id_salt("design-page")
@@ -621,83 +661,66 @@ impl LoaderApp {
 
                 ui.horizontal_wrapped(|ui| {
                     for preset in tone::Preset::ALL {
-                        if ui
-                            .selectable_label(self.sound.preset == preset, preset.label())
-                            .clicked()
-                        {
-                            self.sound.preset = preset;
-                            self.sound.apply_preset();
+                        let current = self.clips[self.design_slot].tone.preset;
+                        if ui.selectable_label(current == preset, preset.label()).clicked() {
+                            self.clips[self.design_slot].tone.preset = preset;
+                            self.clips[self.design_slot].tone.apply_preset();
                         }
                     }
                 });
 
                 ui.spacing_mut().slider_width = 160.0;
-                if self.sound.preset.is_rhodes() {
-                    let knobs = &mut self.sound.rhodes;
-                    ui.add(egui::Slider::new(&mut knobs.tone, 0.0..=1.0).text("Tone"));
-                    ui.add(egui::Slider::new(&mut knobs.click, 0.0..=1.0).text("Click"));
-                    ui.add(egui::Slider::new(&mut knobs.tremolo, 0.0..=1.0).text("Tremolo"));
-                    ui.add(egui::Slider::new(&mut knobs.tremolo_rate, 2.0..=8.0).text("Tremolo rate"));
-                    ui.add(egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
-                    ui.add(egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
-                    ui.add(egui::Slider::new(&mut knobs.decay, 0.15..=4.0).text("Decay"));
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Wave A");
-                        wave_box(ui, "wave-a", &mut self.sound.synth.wave_a);
-                        ui.label("Wave B");
-                        wave_box(ui, "wave-b", &mut self.sound.synth.wave_b);
-                        ui.label("B octave");
-                        for octave in [-1, 0, 1] {
-                            if ui
-                                .selectable_label(
-                                    self.sound.synth.octave_b == octave,
-                                    octave.to_string(),
-                                )
-                                .clicked()
-                            {
-                                self.sound.synth.octave_b = octave;
-                            }
+                self.tone_knobs(ui);
+                ui.horizontal_wrapped(|ui| {
+                    let draw = self.tool == Tool::Draw;
+                    if ui.selectable_label(draw, "Draw").clicked() {
+                        self.tool = Tool::Draw;
+                    }
+                    if ui.selectable_label(!draw, "Select").clicked() {
+                        self.tool = Tool::Select;
+                    }
+                    ui.label("Grid");
+                    for (grid, label) in [(1u8, "1/16"), (2, "1/8"), (4, "1/4")] {
+                        if ui.selectable_label(self.grid == grid, label).clicked() {
+                            self.grid = grid;
                         }
-                    });
-                    let knobs = &mut self.sound.synth;
-                    ui.add(egui::Slider::new(&mut knobs.detune, -40.0..=40.0).text("Detune"));
-                    ui.add(egui::Slider::new(&mut knobs.b_mix, 0.0..=1.0).text("B"));
-                    ui.add(egui::Slider::new(&mut knobs.noise, 0.0..=1.0).text("Noise"));
-                    ui.add(
-                        egui::Slider::new(&mut knobs.cutoff, 40.0..=12_000.0)
-                            .logarithmic(true)
-                            .text("Cutoff"),
-                    );
-                    ui.add(egui::Slider::new(&mut knobs.resonance, 0.0..=1.0).text("Resonance"));
-                    ui.add(egui::Slider::new(&mut knobs.filter_env, 0.0..=4.0).text("Filter envelope"));
-                    ui.add(egui::Slider::new(&mut knobs.attack, 0.001..=1.5).text("Attack"));
-                    ui.add(egui::Slider::new(&mut knobs.decay, 0.05..=2.0).text("Decay"));
-                    ui.add(egui::Slider::new(&mut knobs.sustain, 0.0..=1.0).text("Sustain"));
-                    ui.add(egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
-                    ui.add(egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
-                }
+                    }
+                    ui.toggle_value(&mut self.fold, "Fold");
+                });
                 ui.add(
                     egui::Slider::new(&mut self.tempo, 70.0..=140.0)
                         .integer()
                         .text("Tempo"),
                 );
+                ui.add(
+                    egui::Slider::new(&mut self.swing, 0.5..=0.66)
+                        .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
+                        .text("Swing"),
+                );
 
+                let drums = self.clips[self.design_slot].tone.preset.is_drums();
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Minor 7").clicked() {
+                    if !drums && ui.button("Minor 7").clicked() {
                         self.stamp_chord(false);
                     }
-                    if ui.button("Minor 9").clicked() {
+                    if !drums && ui.button("Minor 9").clicked() {
                         self.stamp_chord(true);
                     }
                     if ui.button("Clear").clicked() {
-                        self.roll.clear();
-                        self.gesture = None;
-                        self.note = Note::None;
+                        self.clear_roll();
                     }
                 });
-                ui.label("Draw on the grid. Drag right to lengthen a note. Eight notes can sound at once.");
-                self.paint_roll(ui);
+                ui.label(if self.tool == Tool::Draw {
+                    "Draw on the grid. Drag right to lengthen a note. B draws. V selects."
+                } else {
+                    "Click a note to select it. Shift-click adds. Drag the body to move, or the right edge to change the length."
+                });
+                let playhead = if snap.looping && snap.is_playing() {
+                    Some(snap.fraction())
+                } else {
+                    None
+                };
+                self.paint_roll(ui, playhead);
 
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("Keys from {}", note_name(self.key_root)));
@@ -721,13 +744,25 @@ impl LoaderApp {
                         if ui
                             .selectable_label(self.design_slot == slot, format!("Slot {}", slot + 1))
                             .clicked()
+                            && self.design_slot != slot
                         {
                             self.design_slot = slot;
+                            self.selection.clear();
+                            self.gesture = None;
+                            self.before_edit = None;
+                            self.row_lock = None;
                         }
                     }
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Use in slot").clicked() {
+                let drum_slot = self.design_slot >= kit::MELODIC_SLOTS;
+                ui.horizontal_wrapped(|ui| {
+                    if drums && drum_slot && ui.button("To pads").clicked() {
+                        self.bake_pads();
+                    }
+                    if drums && ui.button("Bounce loop").clicked() {
+                        self.bounce();
+                    }
+                    if !drums && ui.button("Use in slot").clicked() {
                         self.use_in_slot();
                     }
                     if ui
@@ -737,10 +772,19 @@ impl LoaderApp {
                         self.listen_roll();
                     }
                     if ui
+                        .add_enabled(!snap.is_busy(), egui::Button::new("Play"))
+                        .clicked()
+                    {
+                        self.play_song();
+                    }
+                    if ui
                         .add_enabled(snap.is_busy(), egui::Button::new("Stop"))
                         .clicked()
                     {
                         self.player.stop();
+                    }
+                    if ui.button("Open clips").clicked() {
+                        self.open_clips();
                     }
                 });
                 if snap.show_bar() {
@@ -753,10 +797,54 @@ impl LoaderApp {
 
                 ui.add_space(8.0);
                 ui.separator();
-                ui.label("Key 5 on the PO-33 plays this pitch. A drawn chord or riff stays that shape on every key.");
-                ui.label("Use in slot adds the roll to the pack. The bar is the whole unit. A drum slot takes the first empty hit.");
-                ui.label("The keys preview the tone. Z and X move the octave. Listen is not a transfer.");
+                ui.label("Each slot keeps its own clip. Space plays every clip from bar 1 and loops. Listen plays the clip on screen once.");
+                ui.label("Key 5 on the PO-33 plays this pitch. A drawn chord or riff stays that shape on every key. The pattern stays in the app.");
+                ui.label("To pads puts one hit per used drum into a drum slot. Bounce loop stores the two bars as one sound.");
+                ui.label("Save pack also writes clips.json. Open clips reads it back. The keys preview the tone. Z and X move the octave. Neither listen nor Space is a transfer.");
             });
+    }
+
+    fn design_keys(&mut self, ui: &mut egui::Ui) {
+        if ui.ctx().text_edit_focused() {
+            return;
+        }
+        let redo = ui.input_mut(|input| {
+            input.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            )
+        });
+        let undo = ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
+        let duplicate =
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::D));
+        let delete = ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+        });
+        let space =
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+        let draw = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::B));
+        let select = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::V));
+        if redo {
+            self.redo_edit();
+        } else if undo {
+            self.undo_edit();
+        }
+        if duplicate {
+            self.duplicate_notes();
+        }
+        if delete {
+            self.delete_selection();
+        }
+        if space {
+            self.play_song();
+        }
+        if draw {
+            self.tool = Tool::Draw;
+        }
+        if select {
+            self.tool = Tool::Select;
+        }
     }
 
     fn play_computer_keys(&mut self, ui: &mut egui::Ui) {
@@ -783,10 +871,13 @@ impl LoaderApp {
                 self.preview_pitch(self.key_root + semis);
             }
         }
-        if ui.input(|input| input.key_pressed(egui::Key::Z)) {
+        let plain_octave = ui.input(|input| {
+            !input.modifiers.command && !input.modifiers.ctrl && !input.modifiers.shift
+        });
+        if plain_octave && ui.input(|input| input.key_pressed(egui::Key::Z)) {
             self.shift_octave(-1);
         }
-        if ui.input(|input| input.key_pressed(egui::Key::X)) {
+        if plain_octave && ui.input(|input| input.key_pressed(egui::Key::X)) {
             self.shift_octave(1);
         }
     }
@@ -799,16 +890,82 @@ impl LoaderApp {
     }
 
     fn stamp_chord(&mut self, ninth: bool) {
+        let slot = self.design_slot;
+        let root = self.key_root;
+        let before = self.clips[slot].roll.clone();
         let result = if ninth {
-            self.roll.stamp_minor9(self.key_root)
+            self.clips[slot].roll.stamp_minor9(root)
         } else {
-            self.roll.stamp_minor7(self.key_root)
+            self.clips[slot].roll.stamp_minor7(root)
         };
         self.gesture = None;
-        self.note = match result {
-            Ok(()) => Note::None,
-            Err(err) => Note::Problem(err.message()),
-        };
+        self.before_edit = None;
+        match result {
+            Ok(()) => {
+                self.history.push(slot, before);
+                self.note = Note::None;
+            }
+            Err(err) => self.note = Note::Problem(err.message()),
+        }
+    }
+
+    fn clear_roll(&mut self) {
+        let slot = self.design_slot;
+        if !self.clips[slot].roll.is_empty() {
+            self.history.push(slot, self.clips[slot].roll.clone());
+        }
+        self.clips[slot].roll.clear();
+        self.selection.clear();
+        self.gesture = None;
+        self.before_edit = None;
+        self.note = Note::None;
+    }
+
+    fn undo_edit(&mut self) {
+        self.gesture = None;
+        self.before_edit = None;
+        self.row_lock = None;
+        if let Some(slot) = self.history.undo(&mut self.clips) {
+            self.design_slot = slot;
+            self.selection.clear();
+            self.note = Note::None;
+        }
+    }
+
+    fn redo_edit(&mut self) {
+        self.gesture = None;
+        self.before_edit = None;
+        self.row_lock = None;
+        if let Some(slot) = self.history.redo(&mut self.clips) {
+            self.design_slot = slot;
+            self.selection.clear();
+            self.note = Note::None;
+        }
+    }
+
+    fn duplicate_notes(&mut self) {
+        let slot = self.design_slot;
+        let before = self.clips[slot].roll.clone();
+        match self.clips[slot].roll.duplicate(&self.selection) {
+            Ok(()) => {
+                if self.clips[slot].roll != before {
+                    self.history.push(slot, before);
+                }
+                self.note = Note::None;
+            }
+            Err(err) => self.note = Note::Problem(err.message()),
+        }
+    }
+
+    fn delete_selection(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let slot = self.design_slot;
+        self.history.push(slot, self.clips[slot].roll.clone());
+        let selection = std::mem::take(&mut self.selection);
+        self.clips[slot].roll.remove_indices(&selection);
+        self.note = Note::None;
     }
 
     fn preview_pitch(&mut self, pitch: u8) {
@@ -816,7 +973,7 @@ impl LoaderApp {
             self.note = Note::Problem("Choose an output device first.".into());
             return;
         };
-        let pcm = tone::preview(&self.sound, pitch);
+        let pcm = tone::preview(&self.clips[self.design_slot].tone, pitch);
         self.player.listen(pcm, kit::RATE, device);
     }
 
@@ -825,33 +982,179 @@ impl LoaderApp {
             self.note = Note::Problem("Choose an output device first.".into());
             return;
         };
-        match tone::render(&self.sound, &self.roll, self.tempo) {
-            Ok(pcm) => self.player.listen(pcm, kit::RATE, device),
+        let slot = self.design_slot;
+        match tone::render_swung(
+            &self.clips[slot].tone,
+            &self.clips[slot].roll,
+            self.tempo,
+            self.swing,
+        ) {
+            Ok(pcm) => {
+                self.note = Note::None;
+                self.player.listen(pcm, kit::RATE, device);
+            }
+            Err(err) => self.note = Note::Problem(err.message()),
+        }
+    }
+
+    fn play_song(&mut self) {
+        let Some(device) = self.config.device.clone() else {
+            self.note = Note::Problem("Choose an output device first.".into());
+            return;
+        };
+        match tone::mix_bars(&self.clips, self.tempo, self.swing) {
+            Ok(pcm) => {
+                self.note = Note::None;
+                self.player.listen_loop(pcm, kit::RATE, device);
+            }
             Err(err) => self.note = Note::Problem(err.message()),
         }
     }
 
     fn use_in_slot(&mut self) {
-        match tone::place_roll(
-            &mut self.pack,
-            self.design_slot,
-            &self.sound,
-            &self.roll,
-            self.tempo,
-        ) {
-            Ok(()) => self.note = Note::Saved(format!("In slot {}.", self.design_slot + 1)),
+        let slot = self.design_slot;
+        let tempo = self.tempo;
+        let swing = self.swing;
+        let tone = self.clips[slot].tone.clone();
+        let roll = self.clips[slot].roll.clone();
+        match tone::place_swung(&mut self.pack, slot, &tone, &roll, tempo, swing) {
+            Ok(()) => self.note = Note::Saved(format!("In slot {}.", slot + 1)),
             Err(err) => self.note = Note::Problem(err),
         }
     }
 
-    fn paint_roll(&mut self, ui: &mut egui::Ui) {
-        const CELL_W: f32 = 18.0;
-        const CELL_H: f32 = 16.0;
-        const LABEL_W: f32 = 36.0;
-        let rows = u16::from(tone::HIGH - tone::LOW) + 1;
+    fn bake_pads(&mut self) {
+        let slot = self.design_slot;
+        let roll = self.clips[slot].roll.clone();
+        match tone::bake_to_pads(&mut self.pack, slot, &roll) {
+            Ok(()) => self.note = Note::Saved(format!("Pads in slot {}.", slot + 1)),
+            Err(err) => self.note = Note::Problem(err),
+        }
+    }
+
+    fn bounce(&mut self) {
+        let slot = self.design_slot;
+        let tempo = self.tempo;
+        let swing = self.swing;
+        let tone = self.clips[slot].tone.clone();
+        let roll = self.clips[slot].roll.clone();
+        match tone::bounce_loop(&mut self.pack, slot, &tone, &roll, tempo, swing) {
+            Ok(()) => self.note = Note::Saved(format!("Loop in slot {}.", slot + 1)),
+            Err(err) => self.note = Note::Problem(err),
+        }
+    }
+
+    fn open_clips(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Open clips")
+            .add_filter("Clips", &["json"]);
+        if let Some(folder) = &self.config.folder {
+            dialog = dialog.set_directory(folder);
+        }
+        let Some(path) = dialog.pick_file() else {
+            return;
+        };
+        match tone::read_clips(&path) {
+            Ok((tempo, swing, clips)) => {
+                self.tempo = tempo;
+                self.swing = swing;
+                self.clips = clips;
+                self.selection.clear();
+                self.gesture = None;
+                self.before_edit = None;
+                self.row_lock = None;
+                self.history = tone::History::new();
+                self.note = Note::Saved("Opened the clips.".into());
+            }
+            Err(err) => self.note = Note::Problem(err),
+        }
+    }
+
+    fn tone_knobs(&mut self, ui: &mut egui::Ui) {
+        let preset = self.clips[self.design_slot].tone.preset;
+        if preset.is_rhodes() {
+            let knobs = &mut self.clips[self.design_slot].tone.rhodes;
+            ui.add(egui::Slider::new(&mut knobs.tone, 0.0..=1.0).text("Tone"));
+            ui.add(egui::Slider::new(&mut knobs.click, 0.0..=1.0).text("Click"));
+            ui.add(egui::Slider::new(&mut knobs.tremolo, 0.0..=1.0).text("Tremolo"));
+            ui.add(egui::Slider::new(&mut knobs.tremolo_rate, 2.0..=8.0).text("Tremolo rate"));
+            ui.add(egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
+            ui.add(egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
+            ui.add(egui::Slider::new(&mut knobs.decay, 0.15..=4.0).text("Decay"));
+        } else if preset.is_synth() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Wave A");
+                wave_box(
+                    ui,
+                    "wave-a",
+                    &mut self.clips[self.design_slot].tone.synth.wave_a,
+                );
+                ui.label("Wave B");
+                wave_box(
+                    ui,
+                    "wave-b",
+                    &mut self.clips[self.design_slot].tone.synth.wave_b,
+                );
+                ui.label("B octave");
+                for octave in [-1, 0, 1] {
+                    if ui
+                        .selectable_label(
+                            self.clips[self.design_slot].tone.synth.octave_b == octave,
+                            octave.to_string(),
+                        )
+                        .clicked()
+                    {
+                        self.clips[self.design_slot].tone.synth.octave_b = octave;
+                    }
+                }
+            });
+            let knobs = &mut self.clips[self.design_slot].tone.synth;
+            ui.add(egui::Slider::new(&mut knobs.detune, -40.0..=40.0).text("Detune"));
+            ui.add(egui::Slider::new(&mut knobs.b_mix, 0.0..=1.0).text("B"));
+            ui.add(egui::Slider::new(&mut knobs.noise, 0.0..=1.0).text("Noise"));
+            ui.add(
+                egui::Slider::new(&mut knobs.cutoff, 40.0..=12_000.0)
+                    .logarithmic(true)
+                    .text("Cutoff"),
+            );
+            ui.add(egui::Slider::new(&mut knobs.resonance, 0.0..=1.0).text("Resonance"));
+            ui.add(egui::Slider::new(&mut knobs.filter_env, 0.0..=4.0).text("Filter envelope"));
+            ui.add(egui::Slider::new(&mut knobs.attack, 0.001..=1.5).text("Attack"));
+            ui.add(egui::Slider::new(&mut knobs.decay, 0.05..=2.0).text("Decay"));
+            ui.add(egui::Slider::new(&mut knobs.sustain, 0.0..=1.0).text("Sustain"));
+            ui.add(egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
+            ui.add(egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
+        } else if preset.is_pluck() {
+            let knobs = &mut self.clips[self.design_slot].tone.pluck;
+            ui.add(egui::Slider::new(&mut knobs.tone, 0.0..=1.0).text("Tone"));
+            ui.add(egui::Slider::new(&mut knobs.decay, 0.05..=2.0).text("Decay"));
+            ui.add(egui::Slider::new(&mut knobs.mute, 0.0..=1.0).text("Mute"));
+            ui.add(egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
+            ui.add(egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
+        } else if preset.is_eight() {
+            let knobs = &mut self.clips[self.design_slot].tone.eight;
+            ui.add(egui::Slider::new(&mut knobs.decay, 0.05..=3.0).text("Decay"));
+            ui.add(egui::Slider::new(&mut knobs.punch, 0.0..=1.0).text("Punch"));
+            ui.add(egui::Slider::new(&mut knobs.click, 0.0..=1.0).text("Click"));
+            ui.add(egui::Slider::new(&mut knobs.drive, 0.0..=1.0).text("Drive"));
+        } else {
+            ui.label(
+                "Kick, snare, closed hat, open hat, clap, rim, shaker, perc. One row is one pad.",
+            );
+        }
+    }
+
+    fn paint_roll(&mut self, ui: &mut egui::Ui, playhead: Option<f32>) {
+        let slot = self.design_slot;
+        let drums = self.clips[slot].tone.preset.is_drums();
+        let rows = if let Some(locked) = &self.row_lock {
+            locked.clone()
+        } else {
+            roll_rows(&self.clips[slot].roll, drums, self.fold)
+        };
         let size = egui::vec2(
             LABEL_W + f32::from(tone::STEPS) * CELL_W,
-            f32::from(rows) * CELL_H,
+            rows.len() as f32 * CELL_H,
         );
         egui::ScrollArea::both()
             .id_salt("piano-roll")
@@ -859,77 +1162,262 @@ impl LoaderApp {
             .max_height(320.0)
             .show(ui, |ui| {
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-                self.edit_roll(ui, rect);
-                draw_roll(ui, rect, &self.roll);
+                self.edit_roll(ui, rect, &rows);
+                let selected = self.selection.clone();
+                draw_roll(
+                    ui,
+                    rect,
+                    &self.clips[self.design_slot].roll,
+                    &rows,
+                    drums,
+                    &selected,
+                    playhead,
+                );
                 // The drag response keeps the pointer claim so the page does not take it.
                 let _ = response;
             });
     }
 
-    fn edit_roll(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+    fn edit_roll(&mut self, ui: &mut egui::Ui, rect: egui::Rect, rows: &[u8]) {
         let pressed = ui.input(|input| input.pointer.primary_pressed());
         let down = ui.input(|input| input.pointer.primary_down());
         let released = ui.input(|input| input.pointer.primary_released());
         let pos = ui.input(|input| input.pointer.interact_pos());
+        let shift = ui.input(|input| input.modifiers.shift);
+        let slot = self.design_slot;
+        let grid = self.grid.max(1);
+        let drums = self.clips[slot].tone.preset.is_drums();
+        let (low, high) = if drums {
+            (0, 7)
+        } else {
+            (tone::LOW, tone::HIGH)
+        };
+
+        if pressed {
+            if let Some(pos) = pos {
+                if let Some(pitch) = label_pitch(rect, pos, rows) {
+                    self.preview_pitch(pitch);
+                    return;
+                }
+            }
+        }
+
         if let Some(pos) = pos {
-            if let Some((pitch, step)) = cell_at(rect, pos) {
+            if let Some((pitch, raw_step)) = cell_at(rect, pos, rows) {
+                let step = snap_floor(raw_step, grid);
                 if pressed {
-                    if self.roll.covers(pitch, step) {
-                        self.roll.remove_covering(pitch, step);
-                        self.gesture = None;
-                        self.note = Note::None;
-                    } else {
-                        match self.roll.try_start(pitch, step) {
-                            Ok(index) => {
-                                self.gesture = Some(Gesture { index, pitch });
-                                self.note = Note::None;
-                            }
-                            Err(err) => {
-                                self.gesture = None;
-                                self.note = Note::Problem(err.message());
-                            }
-                        }
+                    if self.fold {
+                        self.row_lock = Some(rows.to_vec());
+                    }
+                    match self.tool {
+                        Tool::Draw => self.draw_press(pitch, raw_step, step, grid, drums),
+                        Tool::Select => self.select_press(rect, pos, pitch, raw_step, step, shift),
                     }
                 } else if down {
-                    if let Some(gesture) = self.gesture {
-                        if pitch == gesture.pitch {
-                            if let Err(err) = self.roll.try_extend(gesture.index, step) {
-                                self.note = Note::Problem(err.message());
-                                self.gesture = None;
-                            }
-                        }
-                    }
+                    self.drag(pitch, step, grid, low, high);
                 }
             }
         }
         if released {
+            self.finish_gesture();
+        }
+    }
+
+    fn draw_press(&mut self, pitch: u8, raw_step: u8, step: u8, grid: u8, drums: bool) {
+        let slot = self.design_slot;
+        self.selection.clear();
+        if self.clips[slot].roll.covers(pitch, raw_step) {
+            self.history.push(slot, self.clips[slot].roll.clone());
+            self.clips[slot].roll.remove_covering(pitch, raw_step);
+            self.before_edit = None;
             self.gesture = None;
+            self.note = Note::None;
+            return;
+        }
+        self.before_edit = Some(self.clips[slot].roll.clone());
+        let started = if drums {
+            self.clips[slot].roll.try_start_pad(pitch, step)
+        } else {
+            self.clips[slot].roll.try_start(pitch, step)
+        };
+        match started {
+            Ok(index) => {
+                let end = step.saturating_add(grid - 1).min(tone::STEPS - 1);
+                let _ = self.clips[slot].roll.try_extend(index, end);
+                self.gesture = Some(Gesture::Draw { index, pitch });
+                self.note = Note::None;
+            }
+            Err(err) => {
+                self.before_edit = None;
+                self.gesture = None;
+                self.note = Note::Problem(err.message());
+            }
+        }
+    }
+
+    fn select_press(
+        &mut self,
+        rect: egui::Rect,
+        pos: egui::Pos2,
+        pitch: u8,
+        raw_step: u8,
+        step: u8,
+        shift: bool,
+    ) {
+        let slot = self.design_slot;
+        let Some(index) = self.clips[slot].roll.index_covering(pitch, raw_step) else {
+            if !shift {
+                self.selection.clear();
+            }
+            return;
+        };
+        if shift {
+            if let Some(at) = self.selection.iter().position(|item| *item == index) {
+                self.selection.remove(at);
+            } else {
+                self.selection.push(index);
+            }
+            return;
+        }
+        if !self.selection.contains(&index) {
+            self.selection.clear();
+            self.selection.push(index);
+        }
+        let note = self.clips[slot].roll.notes()[index];
+        let base = self.clips[slot].roll.clone();
+        self.before_edit = Some(base.clone());
+        if on_note_edge(rect, &note, pos) {
+            self.gesture = Some(Gesture::Resize { index, base });
+        } else {
+            self.gesture = Some(Gesture::Move {
+                origin_step: step,
+                origin_pitch: pitch,
+                base,
+                indices: self.selection.clone(),
+            });
+        }
+    }
+
+    fn drag(&mut self, pitch: u8, step: u8, grid: u8, low: u8, high: u8) {
+        let slot = self.design_slot;
+        let Some(gesture) = self.gesture.clone() else {
+            return;
+        };
+        match gesture {
+            Gesture::Draw {
+                index,
+                pitch: origin,
+            } => {
+                if pitch != origin {
+                    return;
+                }
+                let end = step.saturating_add(grid - 1).min(tone::STEPS - 1);
+                if let Err(err) = self.clips[slot].roll.try_extend(index, end) {
+                    self.note = Note::Problem(err.message());
+                    self.gesture = None;
+                }
+            }
+            Gesture::Move {
+                origin_step,
+                origin_pitch,
+                base,
+                indices,
+            } => {
+                let mut trial = base;
+                let delta_step = i32::from(step) - i32::from(origin_step);
+                let delta_pitch = i32::from(pitch) - i32::from(origin_pitch);
+                if trial
+                    .try_shift(&indices, delta_step, delta_pitch, low, high)
+                    .is_ok()
+                {
+                    self.clips[slot].roll = trial;
+                }
+            }
+            Gesture::Resize { index, base } => {
+                let start = base.notes().get(index).map(|note| note.start).unwrap_or(0);
+                let mut length = if step >= start {
+                    step - start + grid
+                } else {
+                    grid
+                };
+                if u16::from(start) + u16::from(length) > u16::from(tone::STEPS) {
+                    length = tone::STEPS - start;
+                }
+                let mut trial = base;
+                if trial.try_set_length(index, length.max(1)).is_ok() {
+                    self.clips[slot].roll = trial;
+                }
+            }
+        }
+    }
+
+    fn finish_gesture(&mut self) {
+        self.gesture = None;
+        self.row_lock = None;
+        let slot = self.design_slot;
+        if let Some(before) = self.before_edit.take() {
+            if before != self.clips[slot].roll {
+                self.history.push(slot, before);
+            }
         }
     }
 }
 
-fn draw_roll(ui: &egui::Ui, rect: egui::Rect, roll: &tone::Roll) {
-    const CELL_W: f32 = 18.0;
-    const CELL_H: f32 = 16.0;
-    const LABEL_W: f32 = 36.0;
+fn roll_rows(roll: &tone::Roll, drums: bool, fold: bool) -> Vec<u8> {
+    let mut rows: Vec<u8> = if drums {
+        (0..8).rev().collect()
+    } else {
+        (tone::LOW..=tone::HIGH).rev().collect()
+    };
+    if fold {
+        rows.retain(|pitch| roll.notes().iter().any(|note| note.pitch == *pitch));
+        if rows.is_empty() {
+            rows = if drums {
+                (0..8).rev().collect()
+            } else {
+                (tone::LOW..=tone::HIGH).rev().collect()
+            };
+        }
+    }
+    rows
+}
+
+fn draw_roll(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    roll: &tone::Roll,
+    rows: &[u8],
+    drums: bool,
+    selected: &[usize],
+    playhead: Option<f32>,
+) {
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-    let rows = u16::from(tone::HIGH - tone::LOW) + 1;
-    for row in 0..rows {
-        let pitch = tone::HIGH - row as u8;
-        let y = rect.top() + f32::from(row) * CELL_H;
+    for (row, pitch) in rows.iter().copied().enumerate() {
+        let y = rect.top() + row as f32 * CELL_H;
         let row_rect = egui::Rect::from_min_size(
             egui::pos2(rect.left() + LABEL_W, y),
             egui::vec2(f32::from(tone::STEPS) * CELL_W, CELL_H),
         );
-        if is_black(pitch) {
+        if !drums && is_black(pitch) {
             painter.rect_filled(row_rect, 0.0, egui::Color32::from_black_alpha(40));
         }
-        if pitch % 12 == 0 {
+        let text = if drums {
+            tone::DRUM_NAMES
+                .get(usize::from(pitch))
+                .copied()
+                .unwrap_or("")
+                .to_string()
+        } else if pitch % 12 == 0 {
+            note_name(pitch)
+        } else {
+            String::new()
+        };
+        if !text.is_empty() {
             painter.text(
                 egui::pos2(rect.left() + 2.0, y + CELL_H * 0.5),
                 egui::Align2::LEFT_CENTER,
-                note_name(pitch),
+                text,
                 egui::FontId::proportional(11.0),
                 ui.visuals().text_color(),
             );
@@ -951,24 +1439,34 @@ fn draw_roll(ui: &egui::Ui, rect: egui::Rect, roll: &tone::Roll) {
             );
         }
     }
-    let note_color = egui::Color32::from_rgb(214, 168, 92);
-    for note in roll.notes() {
-        let row = f32::from(tone::HIGH - note.pitch);
+    for (index, note) in roll.notes().iter().enumerate() {
+        let Some(row) = rows.iter().position(|pitch| *pitch == note.pitch) else {
+            continue;
+        };
         let x = rect.left() + LABEL_W + f32::from(note.start) * CELL_W + 1.0;
-        let y = rect.top() + row * CELL_H + 1.0;
+        let y = rect.top() + row as f32 * CELL_H + 1.0;
         let width = f32::from(note.length) * CELL_W - 2.0;
+        let color = if selected.contains(&index) {
+            egui::Color32::from_rgb(244, 214, 150)
+        } else {
+            egui::Color32::from_rgb(214, 168, 92)
+        };
         painter.rect_filled(
             egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width.max(2.0), CELL_H - 2.0)),
             2.0,
-            note_color,
+            color,
+        );
+    }
+    if let Some(fraction) = playhead {
+        let x = rect.left() + LABEL_W + fraction.clamp(0.0, 1.0) * f32::from(tone::STEPS) * CELL_W;
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.5, egui::Color32::WHITE),
         );
     }
 }
 
-fn cell_at(rect: egui::Rect, pos: egui::Pos2) -> Option<(u8, u8)> {
-    const CELL_W: f32 = 18.0;
-    const CELL_H: f32 = 16.0;
-    const LABEL_W: f32 = 36.0;
+fn cell_at(rect: egui::Rect, pos: egui::Pos2, rows: &[u8]) -> Option<(u8, u8)> {
     if !rect.contains(pos) {
         return None;
     }
@@ -978,12 +1476,34 @@ fn cell_at(rect: egui::Rect, pos: egui::Pos2) -> Option<(u8, u8)> {
         return None;
     }
     let step = (x / CELL_W) as u8;
-    let row = (y / CELL_H) as u8;
-    let rows = tone::HIGH - tone::LOW;
-    if step >= tone::STEPS || row > rows {
+    let row = (y / CELL_H) as usize;
+    if step >= tone::STEPS || row >= rows.len() {
         return None;
     }
-    Some((tone::HIGH - row, step))
+    Some((rows[row], step))
+}
+
+fn label_pitch(rect: egui::Rect, pos: egui::Pos2, rows: &[u8]) -> Option<u8> {
+    if !rect.contains(pos) {
+        return None;
+    }
+    let x = pos.x - rect.left();
+    let y = pos.y - rect.top();
+    if x < 0.0 || x >= LABEL_W || y < 0.0 {
+        return None;
+    }
+    let row = (y / CELL_H) as usize;
+    rows.get(row).copied()
+}
+
+fn on_note_edge(rect: egui::Rect, note: &tone::Note, pos: egui::Pos2) -> bool {
+    let end_x = rect.left() + LABEL_W + f32::from(note.start + note.length) * CELL_W;
+    pos.x >= end_x - 6.0 && pos.x <= end_x + 2.0
+}
+
+fn snap_floor(step: u8, grid: u8) -> u8 {
+    let grid = grid.max(1);
+    (step / grid) * grid
 }
 
 fn is_black(pitch: u8) -> bool {

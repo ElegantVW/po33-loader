@@ -2,7 +2,7 @@
 name = "po33-loader"
 version = "0.1.0"
 edition = "2024"
-description = "Play a soundpack into a Teenage Engineering PO-33, or draw a Rhodes or synth part into its 40 seconds"
+description = "Play a soundpack into a Teenage Engineering PO-33, or draw clips into its 40 seconds"
 license = "MIT"
 
 [dependencies]

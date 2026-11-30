@@ -19,6 +19,7 @@ use symphonia::core::meta::MetadataOptions;
 
 pub struct Share {
     stop: Arc<AtomicBool>,
+    looping: AtomicBool,
     played: AtomicU64,
     total: AtomicU64,
     rate: AtomicU64,
@@ -36,6 +37,7 @@ impl Share {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             stop: Arc::new(AtomicBool::new(false)),
+            looping: AtomicBool::new(false),
             played: AtomicU64::new(0),
             total: AtomicU64::new(0),
             rate: AtomicU64::new(0),
@@ -50,6 +52,7 @@ impl Share {
             played: self.played.load(Ordering::Relaxed),
             total: self.total.load(Ordering::Relaxed),
             rate: self.rate.load(Ordering::Relaxed),
+            looping: self.looping.load(Ordering::Relaxed),
             message: self.message.lock().map(|m| m.clone()).unwrap_or_default(),
         }
     }
@@ -71,12 +74,17 @@ pub struct Snapshot {
     pub played: u64,
     pub total: u64,
     pub rate: u64,
+    pub looping: bool,
     pub message: String,
 }
 
 impl Snapshot {
     pub fn is_busy(&self) -> bool {
         self.phase == PHASE_PREPARING || self.phase == PHASE_PLAYING
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.phase == PHASE_PLAYING
     }
 
     pub fn label(&self) -> String {
@@ -135,17 +143,37 @@ impl Player {
     }
 
     pub fn play(&mut self, path: std::path::PathBuf, device_name: String) {
-        self.start(move |share| play_file(&path, &device_name, &share));
+        self.start(false, move |share| play_file(&path, &device_name, &share));
     }
 
     pub fn listen(&mut self, pcm: Vec<f32>, rate: u32, device_name: String) {
-        self.start(move |share| play_pcm(pcm, rate, &device_name, &share, "Finished listening."));
+        self.start(false, move |share| {
+            play_pcm(
+                pcm,
+                rate,
+                &device_name,
+                &share,
+                "Finished listening.",
+                false,
+            )
+        });
     }
 
-    fn start(&mut self, work: impl FnOnce(Arc<Share>) -> Result<(), String> + Send + 'static) {
+    pub fn listen_loop(&mut self, pcm: Vec<f32>, rate: u32, device_name: String) {
+        self.start(true, move |share| {
+            play_pcm(pcm, rate, &device_name, &share, "Finished listening.", true)
+        });
+    }
+
+    fn start(
+        &mut self,
+        looping: bool,
+        work: impl FnOnce(Arc<Share>) -> Result<(), String> + Send + 'static,
+    ) {
         self.stop();
         let share = Arc::clone(&self.share);
         share.stop.store(false, Ordering::Relaxed);
+        share.looping.store(looping, Ordering::Relaxed);
         share.played.store(0, Ordering::Relaxed);
         share.total.store(0, Ordering::Relaxed);
         share.set_phase(PHASE_PREPARING);
@@ -219,6 +247,7 @@ fn play_file(path: &Path, device_name: &str, share: &Share) -> Result<(), String
         device_name,
         share,
         "Finished. A full backup should show End on the PO-33.",
+        false,
     )
 }
 
@@ -228,6 +257,7 @@ fn play_pcm(
     device_name: &str,
     share: &Share,
     done: &str,
+    looping: bool,
 ) -> Result<(), String> {
     if share.stop.load(Ordering::Relaxed) {
         return Err("Stopped.".into());
@@ -270,6 +300,7 @@ fn play_pcm(
             channels,
             Arc::clone(&stop),
             Arc::clone(&err_flag),
+            looping,
         )?,
         SampleFormat::I16 => build_stream::<i16>(
             &device,
@@ -279,6 +310,7 @@ fn play_pcm(
             channels,
             Arc::clone(&stop),
             Arc::clone(&err_flag),
+            looping,
         )?,
         SampleFormat::U16 => build_stream::<u16>(
             &device,
@@ -288,6 +320,7 @@ fn play_pcm(
             channels,
             Arc::clone(&stop),
             Arc::clone(&err_flag),
+            looping,
         )?,
         other => {
             return Err(format!(
@@ -300,9 +333,12 @@ fn play_pcm(
         .map_err(|err| format!("Could not start playback: {err}"))?;
 
     while !stop.load(Ordering::Relaxed) {
-        let at = cursor.load(Ordering::Relaxed) / 2;
+        let mut at = cursor.load(Ordering::Relaxed) / 2;
+        if looping && frames > 0 {
+            at %= frames;
+        }
         played.store(at, Ordering::Relaxed);
-        if at >= frames {
+        if !looping && at >= frames {
             break;
         }
         if let Ok(slot) = err_flag.lock() {
@@ -342,6 +378,7 @@ fn build_stream<T>(
     device_channels: usize,
     stop: Arc<AtomicBool>,
     err_flag: Arc<Mutex<Option<String>>>,
+    looping: bool,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + FromSample<f32>,
@@ -351,8 +388,13 @@ where
             config,
             move |data: &mut [T], _| {
                 let mut index = cursor.load(Ordering::Relaxed) as usize;
+                let end = pcm.len() & !1;
                 for frame in data.chunks_mut(device_channels.max(1)) {
-                    let ended = stop.load(Ordering::Relaxed) || index + 1 >= pcm.len();
+                    let stopped = stop.load(Ordering::Relaxed);
+                    if looping && end >= 2 && index + 1 >= end {
+                        index = 0;
+                    }
+                    let ended = stopped || index + 1 >= end;
                     let (left, right) = if ended {
                         (0.0, 0.0)
                     } else {

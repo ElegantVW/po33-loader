@@ -31,13 +31,17 @@ This is not a backup squeal. It does not wipe the unit, and it does not store pa
 
 ## Design a part
 
-Open **Design**. Pick a Rhodes or a synth preset and move the knobs. The presets start in a lo-fi pocket: a suitcase electric piano, a short stab, a soft pad, a detuned saw pad, a soft resonant bass, and a sine sub.
+Open **Design**. Each of the 16 slots keeps its own clip: an instrument, its knobs, and the notes. The tempo is the song tempo. **Space** plays every clip that has notes, from bar 1, and loops the two bars until Stop. A playhead crosses the grid. **Listen** plays only the clip on screen, once.
 
-The grid is two bars. Press an empty cell and drag right to draw a note. Press a note to remove it. Notes stacked in the same column are a chord. Notes that start later are a riff. **Minor 7** and **Minor 9** stamp a chord you can edit. **Clear** empties the grid.
+**B** is Draw and **V** is Select. Draw presses an empty cell and drags right to lengthen a note. Press a note to remove it. Select clicks a note, Shift-click adds to the selection, and a drag moves it or changes its length from the right edge. **Delete** removes the selection. **Ctrl+D** duplicates it one bar later. **Ctrl+Z** undoes a finished gesture. The grid can be 1/4, 1/8, or 1/16. Notes stay on sixteenths. **Fold** hides empty rows. **Swing** from 50% to 66% delays the even sixteenths on playback. The notes stay where you drew them.
 
-The keys preview the tone. They do not write on the grid. **Listen** plays the grid. **Use in slot** bakes it into the pack. One drawn note becomes a scale on the PO-33, and key 5 plays the original pitch. A drawn chord or riff stays that shape on every key. A drum slot takes the first empty hit.
+The presets start in a lo-fi pocket: suitcase, stab, and soft Rhodes, an upright, a detuned saw pad, a soft resonant bass, a sine sub, a muted pluck, a bell pluck, an 808, and a drum rack. **Minor 7** and **Minor 9** stamp a chord you can edit. The drum rack is eight synthesized pads: kick, snare, closed hat, open hat, clap, rim, shaker, and perc.
 
-Listen is not a transfer, and it does not change the computer's volume.
+**Use in slot** bakes the clip on screen into that slot. One drawn note becomes a scale on the PO-33, and key 5 plays the original pitch. A drawn chord or riff stays that shape on every key. A pitched clip in a drum slot takes the first empty hit. A drum clip can go **To pads** (one hit per used pad, in rack order, into the selected drum slot) or **Bounce loop** (the two bars as one sound). The pattern stays in the app. The PO-33 does not receive it.
+
+**Save pack** writes the wavs and `clips.json` beside them. **Open clips** reads that file back into the slots. It does not replace audio already in the pack.
+
+The keys preview the tone. They do not write on the grid. Listen and Space are not transfers, and they do not change the computer's volume.
 
 ## Build
 
