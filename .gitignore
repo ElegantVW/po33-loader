@@ -1,0 +1,9 @@
+/target
+/packs
+*.wav
+*.wave
+*.flac
+*.aiff
+*.aif
+*.mp3
+*.ogg
