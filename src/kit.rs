@@ -67,6 +67,10 @@ impl Kit {
         self.pads.iter().all(|pad| pad.is_none())
     }
 
+    pub fn hit_count(&self) -> usize {
+        self.pads.iter().filter(|pad| pad.is_some()).count()
+    }
+
     pub fn clear(&mut self, index: usize) {
         if let Some(pad) = self.pads.get_mut(index) {
             *pad = None;
@@ -77,18 +81,31 @@ impl Kit {
         frames_of(&self.pads, None, 0)
     }
 
+    #[cfg(test)]
     pub fn fraction(&self) -> f32 {
         (self.frames() as f32 / MEMORY_FRAMES as f32).clamp(0.0, 1.0)
     }
 
+    #[cfg(test)]
     pub fn memory_label(&self) -> String {
         let frames = self.frames();
         let pct = ((frames as f64) * 100.0 / MEMORY_FRAMES as f64).round() as u32;
         format!("{:.1} s / 40 s · {pct}%", frames as f64 / RATE as f64)
     }
 
-    /// Puts the clip on a pad. Leaves the kit unchanged when the pad does not exist or the kit would pass 40 seconds.
+    /// Puts the clip on a pad, using the whole 40 seconds as this kit's limit.
+    #[cfg(test)]
     pub fn try_place(&mut self, index: usize, clip: Clip) -> Result<(), PlaceError> {
+        self.try_place_within(index, clip, MEMORY_FRAMES)
+    }
+
+    /// Puts the clip on a pad. `limit` is the most frames this kit may use. The kit is unchanged when the pad does not exist or the clip would pass the limit.
+    pub fn try_place_within(
+        &mut self,
+        index: usize,
+        clip: Clip,
+        limit: u64,
+    ) -> Result<(), PlaceError> {
         if index >= PADS {
             return Err(PlaceError::NoPad);
         }
@@ -96,14 +113,14 @@ impl Kit {
         if clip_frames == 0 {
             return Err(PlaceError::TooBig {
                 clip_frames: 0,
-                room_frames: self.room(index),
+                room_frames: self.room_within(index, limit),
             });
         }
         let next = frames_of(&self.pads, Some(index), clip_frames);
-        if next > MEMORY_FRAMES {
+        if next > limit {
             return Err(PlaceError::TooBig {
                 clip_frames,
-                room_frames: self.room(index),
+                room_frames: self.room_within(index, limit),
             });
         }
         self.pads[index] = Some(clip);
@@ -130,7 +147,7 @@ impl Kit {
         Ok(out)
     }
 
-    fn room(&self, index: usize) -> u64 {
+    fn room_within(&self, index: usize, limit: u64) -> u64 {
         let without = frames_of(&self.pads, Some(index), 0);
         let others = self
             .pads
@@ -138,7 +155,119 @@ impl Kit {
             .enumerate()
             .any(|(i, pad)| i != index && pad.is_some());
         let gap = if others { GAP_FRAMES } else { 0 };
-        MEMORY_FRAMES.saturating_sub(without.saturating_add(gap))
+        limit.saturating_sub(without.saturating_add(gap))
+    }
+}
+
+pub const MELODIC_SLOTS: usize = 8;
+pub const DRUM_SLOTS: usize = 8;
+
+pub struct Pack {
+    melodic: [Option<Clip>; MELODIC_SLOTS],
+    drums: [Kit; DRUM_SLOTS],
+}
+
+impl Pack {
+    pub fn new() -> Self {
+        Self {
+            melodic: std::array::from_fn(|_| None),
+            drums: std::array::from_fn(|_| Kit::new()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.melodic.iter().all(|slot| slot.is_none())
+            && self.drums.iter().all(|kit| kit.is_empty())
+    }
+
+    pub fn melodic(&self, index: usize) -> Option<&Clip> {
+        self.melodic.get(index).and_then(|slot| slot.as_ref())
+    }
+
+    pub fn drum(&self, index: usize) -> Option<&Kit> {
+        self.drums.get(index)
+    }
+
+    pub fn clear_melodic(&mut self, index: usize) {
+        if let Some(slot) = self.melodic.get_mut(index) {
+            *slot = None;
+        }
+    }
+
+    pub fn clear_drum(&mut self, index: usize) {
+        if let Some(kit) = self.drums.get_mut(index) {
+            *kit = Kit::new();
+        }
+    }
+
+    pub fn clear_hit(&mut self, drum: usize, hit: usize) {
+        if let Some(kit) = self.drums.get_mut(drum) {
+            kit.clear(hit);
+        }
+    }
+
+    pub fn frames(&self) -> u64 {
+        let melodic: u64 = self.melodic.iter().flatten().map(Clip::frames).sum();
+        let drums: u64 = self.drums.iter().map(Kit::frames).sum();
+        melodic + drums
+    }
+
+    pub fn fraction(&self) -> f32 {
+        (self.frames() as f32 / MEMORY_FRAMES as f32).clamp(0.0, 1.0)
+    }
+
+    pub fn memory_label(&self) -> String {
+        let frames = self.frames();
+        let pct = ((frames as f64) * 100.0 / MEMORY_FRAMES as f64).round() as u32;
+        format!("{:.1} s / 40 s · {pct}%", frames as f64 / RATE as f64)
+    }
+
+    pub fn try_place_melodic(&mut self, index: usize, clip: Clip) -> Result<(), PlaceError> {
+        if index >= MELODIC_SLOTS {
+            return Err(PlaceError::NoPad);
+        }
+        let clip_frames = clip.frames();
+        let without = self.frames() - self.melodic[index].as_ref().map(Clip::frames).unwrap_or(0);
+        if clip_frames == 0 || without + clip_frames > MEMORY_FRAMES {
+            return Err(PlaceError::TooBig {
+                clip_frames,
+                room_frames: MEMORY_FRAMES.saturating_sub(without),
+            });
+        }
+        self.melodic[index] = Some(clip);
+        Ok(())
+    }
+
+    pub fn try_place_hit(&mut self, drum: usize, hit: usize, clip: Clip) -> Result<(), PlaceError> {
+        if drum >= DRUM_SLOTS {
+            return Err(PlaceError::NoPad);
+        }
+        let others = self.frames().saturating_sub(self.drums[drum].frames());
+        let limit = MEMORY_FRAMES.saturating_sub(others);
+        self.drums[drum].try_place_within(hit, clip, limit)
+    }
+
+    /// Audio for one slot, 0–7 melodic and 8–15 drum. Empty slots have no audio.
+    pub fn slot_pcm(&self, slot: usize) -> Result<Option<Vec<f32>>, String> {
+        if self.frames() > MEMORY_FRAMES {
+            return Err("This pack is bigger than the PO-33's 40 seconds.".into());
+        }
+        if slot < MELODIC_SLOTS {
+            return Ok(self.melodic[slot].as_ref().map(|clip| clip.pcm.clone()));
+        }
+        let drum = slot - MELODIC_SLOTS;
+        if drum >= DRUM_SLOTS {
+            return Err("A PO-33 has 16 sound slots.".into());
+        }
+        if self.drums[drum].is_empty() {
+            return Ok(None);
+        }
+        self.drums[drum].assemble().map(Some)
+    }
+
+    #[cfg(test)]
+    fn force_melodic(&mut self, index: usize, clip: Clip) {
+        self.melodic[index] = Some(clip);
     }
 }
 
@@ -177,6 +306,69 @@ pub fn load_clip(path: &Path) -> Result<Clip, String> {
     Ok(Clip { name, pcm })
 }
 
+pub fn pack_dir_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    let trimmed = if trimmed.len() >= 4 && trimmed.to_ascii_lowercase().ends_with(".wav") {
+        trimmed[..trimmed.len() - 4].trim()
+    } else {
+        trimmed
+    };
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return Err("Name the pack first.".into());
+    }
+    if trimmed.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\0'])
+        || trimmed.ends_with('.')
+        || trimmed.ends_with(' ')
+    {
+        return Err("That name cannot be a file name.".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn write_pack(dir: &Path, pack: &Pack) -> Result<(), String> {
+    if pack.is_empty() {
+        return Err("Add a sound first.".into());
+    }
+    if pack.frames() > MEMORY_FRAMES {
+        return Err("This pack is bigger than the PO-33's 40 seconds.".into());
+    }
+    let mut staged = Vec::new();
+    for slot in 0..MELODIC_SLOTS + DRUM_SLOTS {
+        if let Some(pcm) = pack.slot_pcm(slot)? {
+            staged.push((format!("{:02}.wav", slot + 1), pcm));
+        }
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|err| format!("Could not create {}: {err}", dir.display()))?;
+    let mut temps = Vec::new();
+    for (name, pcm) in &staged {
+        let temp = dir.join(format!(".staging-{name}"));
+        if let Err(err) = write_kit_wav(&temp, pcm) {
+            for path in &temps {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(err);
+        }
+        temps.push(temp);
+    }
+    for n in 1..=MELODIC_SLOTS + DRUM_SLOTS {
+        let path = dir.join(format!("{n:02}.wav"));
+        if path.exists() {
+            if let Err(err) = std::fs::remove_file(&path) {
+                return Err(format!("Could not replace {}: {err}", path.display()));
+            }
+        }
+    }
+    for (temp, (name, _)) in temps.iter().zip(staged.iter()) {
+        let dest = dir.join(name);
+        if let Err(err) = std::fs::rename(temp, &dest) {
+            return Err(format!("Could not write {}: {err}", dest.display()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn kit_file_name(name: &str) -> Result<String, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
@@ -410,12 +602,93 @@ mod tests {
     }
 
     #[test]
+    fn melodic_and_drum_share_one_budget() {
+        let mut pack = Pack::new();
+        assert_eq!(pack.frames(), 0);
+        assert_eq!(pack.memory_label(), "0.0 s / 40 s · 0%");
+        pack.try_place_melodic(0, silence(1_000)).unwrap();
+        pack.try_place_hit(0, 0, marked("kick", 0.5, 100)).unwrap();
+        pack.try_place_hit(0, 2, marked("snare", -0.25, 40))
+            .unwrap();
+        assert_eq!(pack.frames(), 1_000 + 100 + GAP_FRAMES + 40);
+        let drum = pack.slot_pcm(8).unwrap().unwrap();
+        assert_eq!(drum.len() / 2, (100 + GAP_FRAMES + 40) as usize);
+        assert!(pack.slot_pcm(1).unwrap().is_none());
+        assert!((drum[0] - 0.5).abs() < 0.0001);
+    }
+
+    #[test]
+    fn a_clip_that_would_pass_forty_seconds_changes_nothing() {
+        let mut pack = Pack::new();
+        pack.try_place_melodic(2, silence(MEMORY_FRAMES - 1_000))
+            .unwrap();
+        let before = pack.frames();
+        let err = pack.try_place_hit(1, 0, silence(1_001)).unwrap_err();
+        assert!(err.message().contains("is left"), "{}", err.message());
+        assert_eq!(pack.frames(), before);
+        assert!(pack.drum(1).unwrap().is_empty());
+        assert!(pack.melodic(2).is_some());
+    }
+
+    #[test]
+    fn refuses_a_seventeenth_hit_in_one_drum_slot() {
+        let mut pack = Pack::new();
+        let err = pack.try_place_hit(0, 16, silence(10)).unwrap_err();
+        assert!(matches!(err, PlaceError::NoPad));
+        assert!(pack.is_empty());
+    }
+
+    #[test]
+    fn save_writes_only_filled_slots() {
+        let dir = std::env::temp_dir().join(format!("po33-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut pack = Pack::new();
+        pack.try_place_melodic(0, silence(100)).unwrap();
+        pack.try_place_melodic(2, silence(50)).unwrap();
+        pack.try_place_hit(0, 0, silence(80)).unwrap();
+        pack.try_place_hit(0, 3, silence(20)).unwrap();
+        write_pack(&dir, &pack).unwrap();
+        assert!(dir.join("01.wav").is_file());
+        assert!(!dir.join("02.wav").exists());
+        assert!(dir.join("03.wav").is_file());
+        assert!(dir.join("09.wav").is_file());
+        assert!(!dir.join("10.wav").exists());
+        let (pcm, rate) = crate::play::decode_stereo(&dir.join("01.wav")).unwrap();
+        assert_eq!(rate, 44_100);
+        assert_eq!(pcm.len() / 2, 100);
+        let (drum, _) = crate::play::decode_stereo(&dir.join("09.wav")).unwrap();
+        assert_eq!(drum.len() / 2, (80 + GAP_FRAMES + 20) as usize);
+
+        pack.clear_melodic(2);
+        write_pack(&dir, &pack).unwrap();
+        assert!(!dir.join("03.wav").exists());
+        assert!(dir.join("01.wav").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_does_not_write_an_oversize_pack() {
+        let dir = std::env::temp_dir().join(format!("po33-pack-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut pack = Pack::new();
+        pack.force_melodic(0, silence(MEMORY_FRAMES));
+        pack.force_melodic(1, silence(1));
+        let err = write_pack(&dir, &pack).unwrap_err();
+        assert!(err.contains("40"), "{err}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
     fn kit_names() {
         assert_eq!(kit_file_name("my-kit").unwrap(), "my-kit.wav");
         assert_eq!(kit_file_name("  My Kit.WAV ").unwrap(), "My Kit.WAV");
         assert!(kit_file_name("a/b").is_err());
         assert!(kit_file_name("..").is_err());
         assert!(kit_file_name("   ").is_err());
+        assert_eq!(pack_dir_name("my-pack").unwrap(), "my-pack");
+        assert_eq!(pack_dir_name("  My Pack.WAV ").unwrap(), "My Pack");
+        assert!(pack_dir_name("a/b").is_err());
+        assert!(pack_dir_name("..").is_err());
     }
 
     fn write_wav(path: &Path, rate: u32, channels: u16, samples: &[i32]) {

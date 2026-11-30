@@ -13,19 +13,21 @@ The PO-33 does not read files over USB. A pack is a stereo recording of its back
 
 Full backup: on the PO-33, hold **write + sound + record** until the screen says `rcv`, then press Play in the app. `End` means it landed. `Err` means try again. A full backup erases the samples and patterns already on the unit.
 
+One melodic slot: hold **record** and a key from 1–8, then press Play. That stores the whole sound in that slot.
+
 One drum slot: hold **record** and one drum pad (9–16), then press Play. That fills one slot and leaves the rest of the unit alone.
 
-The app cannot tell a backup file from a sliced kit, so it asks which gesture you are using.
+The app cannot tell a backup file from a slot file, so it asks which gesture you are using.
 
-## Make a kit
+## Make a pack
 
-Open **Make**. Add up to 16 of your own hits, one per pad. Empty pads are skipped, and the first filled pad becomes slice 1.
+Open **Make**. A pack has all 16 sound slots. Slots 1–8 are melodic: one sound each, played as a scale. Slots 9–16 are drum kits: up to 16 hits, and the PO-33 slices them. Empty slots use no time.
 
-The bar is the PO-33's recording memory: 40 seconds for the whole unit. Teenage Engineering does not publish a sample rate or a byte size, so the bar is time. A hit that would pass 40 seconds is refused, and Save will not write that kit. Silence between hits counts, because the unit records it. A full bar means the kit fills an empty PO-33. Sounds already stored on the unit leave less room.
+The bar is the whole unit: 40 seconds, shared by every slot. Teenage Engineering does not publish a sample rate or a byte size, so the bar is time. A sound that would pass 40 seconds is refused, and Save will not write that pack. Silence between drum hits counts, because the unit records it. A full bar fills an empty PO-33. Sounds already stored leave less room.
 
-**Save kit** writes a stereo 16-bit wav into the chosen folder. **Listen** plays that kit through the selected output. Listen is not a transfer, and it does not change the computer's volume.
+**Save pack** writes one stereo 16-bit wav per filled slot into a folder: `01.wav` through `16.wav`. **Listen** plays the selected slot. Listen is not a transfer, and it does not change the computer's volume.
 
-To store it: hold **record** and one drum pad (9–16), then press Play on the Load view. That fills one slot. The PO-33 cuts the file on transients. A quiet hit can be missed, and a long decay can stick to the next one. Hold FX until the screen says `tri`, and trim that slice on the unit.
+This is not a backup squeal. It does not wipe the unit, and it does not store patterns. For each file, hold **record** and that same key, then press Play on Load. Play a melodic file into a key from 1–8, and a drum file into a key from 9–16. A quiet drum hit can be missed. Hold FX until the screen says `tri`, and trim that slice on the unit.
 
 ## Build
 

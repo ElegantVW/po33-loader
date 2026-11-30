@@ -10,7 +10,7 @@ use std::time::Duration;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-use crate::kit::Kit;
+use crate::kit::Pack;
 use crate::play::{Player, Snapshot};
 use crate::scan::{SoundFile, list_sounds};
 
@@ -31,8 +31,9 @@ struct LoaderApp {
     prompt: Prompt,
     player: Player,
     view: View,
-    kit: Kit,
-    kit_name: String,
+    pack: Pack,
+    pack_name: String,
+    selected_slot: Option<usize>,
     note: Note,
 }
 
@@ -67,8 +68,9 @@ impl LoaderApp {
             prompt: Prompt::None,
             player: Player::new(),
             view: View::Load,
-            kit: Kit::new(),
-            kit_name: "my-kit".to_string(),
+            pack: Pack::new(),
+            pack_name: "my-pack".to_string(),
+            selected_slot: None,
             note: Note::None,
             config,
         };
@@ -164,9 +166,7 @@ impl eframe::App for LoaderApp {
                 View::Load => {
                     "Plays a soundpack out of the computer so a PO-33 can record the transfer."
                 }
-                View::Make => {
-                    "Build a kit that fits in the PO-33. The bar is the unit's 40 seconds."
-                }
+                View::Make => "Build a pack for all 16 slots. The bar is the unit's 40 seconds.",
             });
             ui.add_space(8.0);
 
@@ -297,41 +297,14 @@ impl LoaderApp {
         ui.label("Use a stereo 3.5 mm cable from this computer's line out into the PO-33 line in on the left side.");
         ui.label("Turn the computer volume all the way up. Disconnect Bluetooth headphones. Turn off spatial sound and audio enhancements. Those break the signal.");
         ui.label("Full backup: hold write + sound + record until the screen says rcv, then press Play. End means it landed. Err means try again. This erases the samples and patterns on the unit.");
+        ui.label("One melodic slot: hold record and a key from 1 to 8, then press Play. That stores the whole sound in that slot.");
         ui.label("One drum slot: hold record and one drum pad (9–16), then press Play. That fills one slot and leaves the rest of the unit alone.");
     }
 
     fn make_view(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        ui.label("Sixteen slices, one drum slot. Empty pads are skipped. The first filled pad is slice 1.");
-        egui::ScrollArea::vertical()
-            .max_height(280.0)
-            .show(ui, |ui| {
-                for index in 0..kit::PADS {
-                    ui.horizontal(|ui| {
-                        let line = match self.kit.get(index) {
-                            Some(clip) => {
-                                format!("{:<2}  {}   {:.2} s", index + 1, clip.name, clip.seconds())
-                            }
-                            None => format!("{:<2}  empty", index + 1),
-                        };
-                        ui.label(line);
-                        if ui.button(format!("Add {}", index + 1)).clicked() {
-                            self.add_hit(index);
-                        }
-                        let filled = self.kit.get(index).is_some();
-                        if ui
-                            .add_enabled(filled, egui::Button::new(format!("Clear {}", index + 1)))
-                            .clicked()
-                        {
-                            self.kit.clear(index);
-                            self.note = Note::None;
-                        }
-                    });
-                }
-            });
-
-        ui.add_space(8.0);
+        ui.label("Slots 1–8 are melodic, one sound each. Slots 9–16 are drum kits. Empty slots use no time.");
         ui.label("PO-33 memory");
-        ui.add(egui::ProgressBar::new(self.kit.fraction()).text(self.kit.memory_label()));
+        ui.add(egui::ProgressBar::new(self.pack.fraction()).text(self.pack.memory_label()));
         match &self.note {
             Note::None => {}
             Note::Saved(text) => {
@@ -342,22 +315,130 @@ impl LoaderApp {
             }
         }
 
+        let selected = self.selected_slot;
+        egui::ScrollArea::vertical()
+            .max_height(420.0)
+            .show(ui, |ui| {
+                ui.label("Melodic");
+                for index in 0..kit::MELODIC_SLOTS {
+                    let (line, filled) = match self.pack.melodic(index) {
+                        Some(clip) => (
+                            format!("{:<2}  {}   {:.2} s", index + 1, clip.name, clip.seconds()),
+                            true,
+                        ),
+                        None => (format!("{:<2}  empty", index + 1), false),
+                    };
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(selected == Some(index), line).clicked() {
+                            self.selected_slot = Some(index);
+                        }
+                        if ui.button(format!("Add {}", index + 1)).clicked() {
+                            self.selected_slot = Some(index);
+                            self.add_melodic(index);
+                        }
+                        if ui
+                            .add_enabled(filled, egui::Button::new(format!("Clear {}", index + 1)))
+                            .clicked()
+                        {
+                            self.pack.clear_melodic(index);
+                            self.note = Note::None;
+                        }
+                    });
+                }
+
+                ui.add_space(6.0);
+                ui.label("Drum");
+                for drum in 0..kit::DRUM_SLOTS {
+                    let slot = kit::MELODIC_SLOTS + drum;
+                    let (line, filled) = {
+                        let kit = self.pack.drum(drum).expect("drum slot");
+                        if kit.is_empty() {
+                            (format!("{:<2}  empty", slot + 1), false)
+                        } else {
+                            (
+                                format!(
+                                    "{:<2}  {} hits   {:.2} s",
+                                    slot + 1,
+                                    kit.hit_count(),
+                                    kit.frames() as f64 / kit::RATE as f64
+                                ),
+                                true,
+                            )
+                        }
+                    };
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(selected == Some(slot), line).clicked() {
+                            self.selected_slot = Some(slot);
+                        }
+                        if ui.button(format!("Hits {}", slot + 1)).clicked() {
+                            self.selected_slot = Some(slot);
+                        }
+                        if ui
+                            .add_enabled(filled, egui::Button::new(format!("Clear {}", slot + 1)))
+                            .clicked()
+                        {
+                            self.pack.clear_drum(drum);
+                            self.note = Note::None;
+                        }
+                    });
+                }
+
+                if let Some(slot) = self.selected_slot.filter(|slot| *slot >= kit::MELODIC_SLOTS) {
+                    let drum = slot - kit::MELODIC_SLOTS;
+                    ui.add_space(6.0);
+                    ui.label(format!(
+                        "Hits in slot {slot}. The first filled hit is slice 1. Hold record and key {key} to store it.",
+                        slot = slot + 1,
+                        key = slot + 1
+                    ));
+                    for hit in 0..kit::PADS {
+                        let (line, filled) = match self.pack.drum(drum).and_then(|kit| kit.get(hit))
+                        {
+                            Some(clip) => (
+                                format!("{:<2}  {}   {:.2} s", hit + 1, clip.name, clip.seconds()),
+                                true,
+                            ),
+                            None => (format!("{:<2}  empty", hit + 1), false),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(line);
+                            if ui.button(format!("Add {}-{}", slot + 1, hit + 1)).clicked() {
+                                self.add_hit(drum, hit);
+                            }
+                            if ui
+                                .add_enabled(
+                                    filled,
+                                    egui::Button::new(format!("Clear {}-{}", slot + 1, hit + 1)),
+                                )
+                                .clicked()
+                            {
+                                self.pack.clear_hit(drum, hit);
+                                self.note = Note::None;
+                            }
+                        });
+                    }
+                }
+            });
+
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label("Kit name");
-            ui.text_edit_singleline(&mut self.kit_name);
-            if ui.button("Save kit").clicked() {
-                self.save_kit();
+            ui.label("Pack name");
+            ui.text_edit_singleline(&mut self.pack_name);
+            if ui.button("Save pack").clicked() {
+                self.save_pack();
             }
         });
         ui.horizontal(|ui| {
-            let can_listen =
-                !self.kit.is_empty() && self.config.device.is_some() && !snap.is_busy();
+            let can_listen = self
+                .selected_slot
+                .is_some_and(|slot| self.slot_has_audio(slot))
+                && self.config.device.is_some()
+                && !snap.is_busy();
             if ui
                 .add_enabled(can_listen, egui::Button::new("Listen"))
                 .clicked()
             {
-                self.listen_kit();
+                self.listen_slot();
             }
             if ui
                 .add_enabled(snap.is_busy(), egui::Button::new("Stop"))
@@ -376,24 +457,41 @@ impl LoaderApp {
 
         ui.add_space(10.0);
         ui.separator();
-        ui.label("40 seconds is the whole PO-33. A kit that long fills it. If other sounds are already stored, make a shorter kit or record over them.");
-        ui.label("Record it into one drum slot: hold record and a pad from 9 to 16, then play the file from Load. This does not wipe the unit.");
-        ui.label("The PO-33 slices on transients. A quiet hit can be missed, and a long decay can stick to the next hit. Hold FX until the screen says tri, then trim that slice on the unit.");
+        ui.label("40 seconds is the whole PO-33. A full bar fills an empty unit. Sounds already stored leave less room.");
+        ui.label("Save writes one file per filled slot. Hold record and that same key, then play the file from Load. A melodic file goes in 1–8. A drum file goes in 9–16.");
+        ui.label(
+            "This is not a backup. It does not wipe the unit, and it does not store patterns.",
+        );
+        ui.label("The PO-33 slices a drum slot on transients. A quiet hit can be missed, and a long decay can stick to the next hit. Hold FX until the screen says tri, then trim that slice.");
     }
 
-    fn add_hit(&mut self, index: usize) {
-        let mut dialog = rfd::FileDialog::new().set_title("Add a hit").add_filter(
+    fn slot_has_audio(&self, slot: usize) -> bool {
+        if slot < kit::MELODIC_SLOTS {
+            self.pack.melodic(slot).is_some()
+        } else {
+            self.pack
+                .drum(slot - kit::MELODIC_SLOTS)
+                .is_some_and(|kit| !kit.is_empty())
+        }
+    }
+
+    fn pick_audio(&self) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new().set_title("Add a sound").add_filter(
             "Audio",
             &["wav", "wave", "flac", "aiff", "aif", "ogg", "mp3"],
         );
         if let Some(folder) = &self.config.folder {
             dialog = dialog.set_directory(folder);
         }
-        let Some(path) = dialog.pick_file() else {
+        dialog.pick_file()
+    }
+
+    fn add_melodic(&mut self, index: usize) {
+        let Some(path) = self.pick_audio() else {
             return;
         };
         match kit::load_clip(&path) {
-            Ok(clip) => match self.kit.try_place(index, clip) {
+            Ok(clip) => match self.pack.try_place_melodic(index, clip) {
                 Ok(()) => self.note = Note::None,
                 Err(err) => self.note = Note::Problem(err.message()),
             },
@@ -401,27 +499,45 @@ impl LoaderApp {
         }
     }
 
-    fn listen_kit(&mut self) {
-        let Some(device) = self.config.device.clone() else {
-            self.note = Note::Problem("Choose an output device first.".into());
+    fn add_hit(&mut self, drum: usize, hit: usize) {
+        let Some(path) = self.pick_audio() else {
             return;
         };
-        match self.kit.assemble() {
-            Ok(pcm) => self.player.listen(pcm, kit::RATE, device),
+        match kit::load_clip(&path) {
+            Ok(clip) => match self.pack.try_place_hit(drum, hit, clip) {
+                Ok(()) => self.note = Note::None,
+                Err(err) => self.note = Note::Problem(err.message()),
+            },
             Err(err) => self.note = Note::Problem(err),
         }
     }
 
-    fn save_kit(&mut self) {
-        if self.kit.is_empty() {
-            self.note = Note::Problem("Add a hit first.".into());
+    fn listen_slot(&mut self) {
+        let Some(slot) = self.selected_slot else {
+            self.note = Note::Problem("Choose a slot first.".into());
+            return;
+        };
+        let Some(device) = self.config.device.clone() else {
+            self.note = Note::Problem("Choose an output device first.".into());
+            return;
+        };
+        match self.pack.slot_pcm(slot) {
+            Ok(Some(pcm)) => self.player.listen(pcm, kit::RATE, device),
+            Ok(None) => self.note = Note::Problem("That slot is empty.".into()),
+            Err(err) => self.note = Note::Problem(err),
+        }
+    }
+
+    fn save_pack(&mut self) {
+        if self.pack.is_empty() {
+            self.note = Note::Problem("Add a sound first.".into());
             return;
         }
         let Some(folder) = self.config.folder.clone() else {
             self.note = Note::Problem("Choose a folder first.".into());
             return;
         };
-        let file_name = match kit::kit_file_name(&self.kit_name) {
+        let file_name = match kit::pack_dir_name(&self.pack_name) {
             Ok(name) => name,
             Err(err) => {
                 self.note = Note::Problem(err);
@@ -433,27 +549,20 @@ impl LoaderApp {
             self.prompt = Prompt::Overwrite(path);
             return;
         }
-        self.write_kit(&path);
+        self.write_pack(&path);
     }
 
-    fn write_kit(&mut self, path: &Path) {
-        let pcm = match self.kit.assemble() {
-            Ok(pcm) => pcm,
-            Err(err) => {
-                self.note = Note::Problem(err);
-                return;
-            }
-        };
-        match kit::write_kit_wav(path, &pcm) {
+    fn write_pack(&mut self, path: &Path) {
+        match kit::write_pack(path, &self.pack) {
             Ok(()) => {
                 let shown = path
                     .file_name()
                     .and_then(|name| name.to_str())
-                    .unwrap_or("kit");
+                    .unwrap_or("pack");
                 self.note = Note::Saved(format!("Saved {shown}."));
                 self.reload_folder();
-                if self.files.iter().any(|file| file.path == path) {
-                    self.selected = Some(path.to_path_buf());
+                if let Some(file) = self.files.iter().find(|file| file.path.starts_with(path)) {
+                    self.selected = Some(file.path.clone());
                 }
             }
             Err(err) => self.note = Note::Problem(err),
@@ -478,17 +587,27 @@ impl LoaderApp {
                         ui.label(
                             "The file itself does not say which gesture the PO-33 is waiting for.",
                         );
-                        ui.horizontal(|ui| {
-                            if ui.button("Full backup").clicked() {
-                                self.prompt = Prompt::Wipe;
-                            }
-                            if ui.button("One drum slot").clicked() {
-                                self.start();
-                            }
-                            if ui.button("Cancel").clicked() {
-                                self.prompt = Prompt::None;
-                            }
-                        });
+                        if let Some(slot) =
+                            self.selected.as_ref().and_then(|path| slot_number(path))
+                        {
+                            ui.label(format!(
+                                "This file is named {slot:02}. Hold record and key {slot}."
+                            ));
+                        }
+                        if ui.button("Full backup").clicked() {
+                            self.prompt = Prompt::Wipe;
+                        }
+                        if ui.button("One melodic slot").clicked() {
+                            self.start();
+                        }
+                        ui.label("Melodic: hold record and a key from 1 to 8.");
+                        if ui.button("One drum slot").clicked() {
+                            self.start();
+                        }
+                        ui.label("Drum: hold record and a key from 9 to 16.");
+                        if ui.button("Cancel").clicked() {
+                            self.prompt = Prompt::None;
+                        }
                     });
                 if !open {
                     self.prompt = Prompt::None;
@@ -525,7 +644,7 @@ impl LoaderApp {
                 let mut replace = false;
                 let mut cancel = false;
                 let destination = path.clone();
-                egui::Window::new("Replace this kit?")
+                egui::Window::new("Replace this pack?")
                     .collapsible(false)
                     .resizable(false)
                     .open(&mut open)
@@ -545,7 +664,7 @@ impl LoaderApp {
                         });
                     });
                 if replace {
-                    self.write_kit(&destination);
+                    self.write_pack(&destination);
                     self.prompt = Prompt::None;
                 } else if cancel || !open {
                     self.prompt = Prompt::None;
@@ -553,6 +672,12 @@ impl LoaderApp {
             }
         }
     }
+}
+
+fn slot_number(path: &Path) -> Option<u8> {
+    let stem = path.file_stem()?.to_str()?;
+    let n: u8 = stem.parse().ok()?;
+    (1..=16).contains(&n).then_some(n)
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -585,7 +710,7 @@ fn save_config(config: &Config) {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 800.0])
+            .with_inner_size([760.0, 900.0])
             .with_title("PO-33 Loader"),
         ..Default::default()
     };
