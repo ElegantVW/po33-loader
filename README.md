@@ -17,6 +17,16 @@ One drum slot: hold **record** and one drum pad (9–16), then press Play. That 
 
 The app cannot tell a backup file from a sliced kit, so it asks which gesture you are using.
 
+## Make a kit
+
+Open **Make**. Add up to 16 of your own hits, one per pad. Empty pads are skipped, and the first filled pad becomes slice 1.
+
+The bar is the PO-33's recording memory: 40 seconds for the whole unit. Teenage Engineering does not publish a sample rate or a byte size, so the bar is time. A hit that would pass 40 seconds is refused, and Save will not write that kit. Silence between hits counts, because the unit records it. A full bar means the kit fills an empty PO-33. Sounds already stored on the unit leave less room.
+
+**Save kit** writes a stereo 16-bit wav into the chosen folder. **Listen** plays that kit through the selected output. Listen is not a transfer, and it does not change the computer's volume.
+
+To store it: hold **record** and one drum pad (9–16), then press Play on the Load view. That fills one slot. The PO-33 cuts the file on transients. A quiet hit can be missed, and a long decay can stick to the next one. Hold FX until the screen says `tri`, and trim that slice on the unit.
+
 ## Build
 
 Rust 1.87 or newer.

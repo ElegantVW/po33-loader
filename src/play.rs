@@ -135,6 +135,14 @@ impl Player {
     }
 
     pub fn play(&mut self, path: std::path::PathBuf, device_name: String) {
+        self.start(move |share| play_file(&path, &device_name, &share));
+    }
+
+    pub fn listen(&mut self, pcm: Vec<f32>, rate: u32, device_name: String) {
+        self.start(move |share| play_pcm(pcm, rate, &device_name, &share, "Finished listening."));
+    }
+
+    fn start(&mut self, work: impl FnOnce(Arc<Share>) -> Result<(), String> + Send + 'static) {
         self.stop();
         let share = Arc::clone(&self.share);
         share.stop.store(false, Ordering::Relaxed);
@@ -145,7 +153,7 @@ impl Player {
             message.clear();
         }
         self.thread = Some(thread::spawn(move || {
-            if let Err(err) = play_file(&path, &device_name, &share) {
+            if let Err(err) = work(Arc::clone(&share)) {
                 if share.stop.load(Ordering::Relaxed) {
                     share.set_phase(PHASE_IDLE);
                     if let Ok(mut message) = share.message.lock() {
@@ -197,11 +205,30 @@ pub fn output_device_names() -> Result<Vec<String>, String> {
 }
 
 fn output_name(device: &cpal::Device) -> Option<String> {
-    device.description().ok().map(|desc| desc.name().to_string())
+    device
+        .description()
+        .ok()
+        .map(|desc| desc.name().to_string())
 }
 
 fn play_file(path: &Path, device_name: &str, share: &Share) -> Result<(), String> {
-    let (mut pcm, file_rate) = decode_stereo_until(path, &share.stop)?;
+    let (pcm, file_rate) = decode_stereo_until(path, &share.stop)?;
+    play_pcm(
+        pcm,
+        file_rate,
+        device_name,
+        share,
+        "Finished. A full backup should show End on the PO-33.",
+    )
+}
+
+fn play_pcm(
+    mut pcm: Vec<f32>,
+    file_rate: u32,
+    device_name: &str,
+    share: &Share,
+    done: &str,
+) -> Result<(), String> {
     if share.stop.load(Ordering::Relaxed) {
         return Err("Stopped.".into());
     }
@@ -262,7 +289,11 @@ fn play_file(path: &Path, device_name: &str, share: &Share) -> Result<(), String
             Arc::clone(&stop),
             Arc::clone(&err_flag),
         )?,
-        other => return Err(format!("This output uses {other:?}, which the loader does not play.")),
+        other => {
+            return Err(format!(
+                "This output uses {other:?}, which the loader does not play."
+            ));
+        }
     };
     stream
         .play()
@@ -296,7 +327,7 @@ fn play_file(path: &Path, device_name: &str, share: &Share) -> Result<(), String
     } else {
         played.store(frames, Ordering::Relaxed);
         if let Ok(mut message) = share.message.lock() {
-            *message = "Finished. A full backup should show End on the PO-33.".into();
+            *message = done.to_string();
         }
         share.set_phase(PHASE_DONE);
     }
@@ -373,15 +404,20 @@ fn stereo_config(
             continue;
         }
         let format = range.sample_format();
-        if matches!(format, SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16)
-            && range.min_sample_rate() <= file_rate
+        if matches!(
+            format,
+            SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16
+        ) && range.min_sample_rate() <= file_rate
             && range.max_sample_rate() >= file_rate
         {
             let picked = range.with_sample_rate(file_rate);
             return Ok((picked.config(), picked.sample_format()));
         }
         if fallback.is_none()
-            && matches!(format, SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16)
+            && matches!(
+                format,
+                SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16
+            )
         {
             fallback = Some(range);
         }
@@ -398,15 +434,45 @@ fn stereo_config(
 
 #[cfg(test)]
 pub fn decode_stereo(path: &Path) -> Result<(Vec<f32>, u32), String> {
-    decode_stereo_until(path, &AtomicBool::new(false))
+    let (pcm, rate, channels) = decode_until(path, &AtomicBool::new(false), true)?;
+    if channels != 2 {
+        return Err(
+            "That file is not stereo. A PO-33 transfer uses the left and right channels.".into(),
+        );
+    }
+    Ok((pcm, rate))
+}
+
+pub(crate) fn decode_channels(path: &Path) -> Result<(Vec<f32>, u32, usize), String> {
+    decode_until(path, &AtomicBool::new(false), false)
 }
 
 fn decode_stereo_until(path: &Path, stop: &AtomicBool) -> Result<(Vec<f32>, u32), String> {
-    let file = File::open(path).map_err(|err| format!("Could not open {}: {err}", path.display()))?;
+    let (pcm, rate, channels) = decode_until(path, stop, true)?;
+    if channels != 2 {
+        return Err(
+            "That file is not stereo. A PO-33 transfer uses the left and right channels.".into(),
+        );
+    }
+    Ok((pcm, rate))
+}
+
+fn decode_until(
+    path: &Path,
+    stop: &AtomicBool,
+    stereo_only: bool,
+) -> Result<(Vec<f32>, u32, usize), String> {
+    let file =
+        File::open(path).map_err(|err| format!("Could not open {}: {err}", path.display()))?;
     let source = MediaSourceStream::new(Box::new(file), Default::default());
     let hint = hint_from_path(path);
     let mut format = symphonia::default::get_probe()
-        .probe(&hint, source, FormatOptions::default(), MetadataOptions::default())
+        .probe(
+            &hint,
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
         .map_err(|err| format!("Could not read {}: {err}", path.display()))?;
     let track = format
         .default_track(TrackType::Audio)
@@ -426,7 +492,7 @@ fn decode_stereo_until(path: &Path, stop: &AtomicBool) -> Result<(Vec<f32>, u32)
     let mut pcm = Vec::new();
     let mut rate = params.sample_rate.unwrap_or(0);
     let mut channels = params.channels.as_ref().map(|ch| ch.count()).unwrap_or(0);
-    let not_stereo = "That file is not stereo. A PO-33 transfer uses the left and right channels.";
+    let mut saw_audio = false;
 
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -435,7 +501,9 @@ fn decode_stereo_until(path: &Path, stop: &AtomicBool) -> Result<(Vec<f32>, u32)
         let packet = match format.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
-            Err(AudioError::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(AudioError::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+                break;
+            }
             Err(AudioError::ResetRequired) => {
                 decoder.reset();
                 continue;
@@ -456,25 +524,44 @@ fn decode_stereo_until(path: &Path, stop: &AtomicBool) -> Result<(Vec<f32>, u32)
         };
         let spec = decoded.spec();
         rate = spec.rate();
-        channels = spec.channels().count();
-        if channels != 2 {
-            return Err(not_stereo.into());
+        let packet_channels = spec.channels().count();
+        if saw_audio && packet_channels != channels {
+            return Err("That file changes channel count.".into());
+        }
+        channels = packet_channels;
+        saw_audio = true;
+        if let Some(err) = channel_error(stereo_only, channels) {
+            return Err(err);
         }
         let frames = decoded.frames();
         let start = pcm.len();
-        pcm.resize(start + frames * 2, 0.0);
+        pcm.resize(start + frames * channels, 0.0);
         decoded.copy_to_slice_interleaved(&mut pcm[start..]);
     }
 
-    if channels != 2 {
-        return Err(
-            "That file is not stereo. A PO-33 transfer uses the left and right channels.".into(),
-        );
+    if !saw_audio {
+        if let Some(err) = channel_error(stereo_only, channels) {
+            return Err(err);
+        }
     }
     if rate == 0 {
         return Err("That file has no sample rate.".into());
     }
-    Ok((pcm, rate))
+    Ok((pcm, rate, channels))
+}
+
+fn channel_error(stereo_only: bool, channels: usize) -> Option<String> {
+    if stereo_only && channels != 2 {
+        Some("That file is not stereo. A PO-33 transfer uses the left and right channels.".into())
+    } else if !stereo_only && channels != 1 && channels != 2 {
+        if channels > 2 {
+            Some("That file has more than two channels.".into())
+        } else {
+            Some("That file has no audio.".into())
+        }
+    } else {
+        None
+    }
 }
 
 fn hint_from_path(path: &Path) -> Hint {
@@ -504,8 +591,9 @@ pub fn resample_interleaved(
     let input = InterleavedSlice::new(pcm, channels, frames)
         .map_err(|err| format!("Could not lay out the audio: {err}"))?;
     let input: &dyn Adapter<f32> = &input;
-    let mut resampler = Fft::<f32>::new(from as usize, to as usize, 1024, channels, FixedSync::Both)
-        .map_err(|err| format!("Could not resample from {from} Hz to {to} Hz: {err}"))?;
+    let mut resampler =
+        Fft::<f32>::new(from as usize, to as usize, 1024, channels, FixedSync::Both)
+            .map_err(|err| format!("Could not resample from {from} Hz to {to} Hz: {err}"))?;
     let output = resampler
         .process_all(input, frames, None)
         .map_err(|err| format!("Could not resample the file: {err}"))?;
@@ -537,7 +625,10 @@ mod tests {
         let out = resample_interleaved(&pcm, 2, 8_000, 16_000).unwrap();
         assert!(out.len() > pcm.len());
         assert_eq!(out.len() % 2, 0);
-        let tail: f32 = out[out.len() - 80..].iter().map(|sample| sample.abs()).sum();
+        let tail: f32 = out[out.len() - 80..]
+            .iter()
+            .map(|sample| sample.abs())
+            .sum();
         assert!(tail > 0.05, "tail energy {tail}");
     }
 
