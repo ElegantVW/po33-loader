@@ -6,10 +6,10 @@ The PO-33 does not read files over USB. A pack is a stereo recording of its back
 
 ## Load a pack
 
-1. Plug a stereo 3.5 mm cable from the computer line out into the PO-33 line in on the left side.
+1. Plug a stereo 3.5 mm cable from the computer line out into the PO-33 line in on the left side. If the jack does not appear, press **Refresh devices**.
 2. Turn the computer volume all the way up. Disconnect Bluetooth headphones. Turn off spatial sound and audio enhancements on that output. Those break the signal.
-3. Open PO-33 Loader, choose the folder that holds your packs, and pick the output the cable is plugged into.
-4. Pick a file. Check **Headphones are unplugged**. Press Play.
+3. Open PO-33 Loader and choose the folder that holds your packs. **Listen on** is where clips are heard. **Pack output** is the jack the cable is plugged into.
+4. Pick a file. When Windows lists a headphone jack, the pack uses that jack. Check **Headphones are unplugged**. Press Play. Listen stays on the other device.
 
 Full backup: on the PO-33, hold **write + sound + record** until the screen says `rcv`, then press Play in the app. `End` means it landed. `Err` means try again. A full backup erases the samples and patterns already on the unit.
 
@@ -25,7 +25,7 @@ Open **Make**. A pack has all 16 sound slots. Slots 1–8 are melodic: one sound
 
 The bar is the whole unit: 40 seconds, shared by every slot. Teenage Engineering does not publish a sample rate or a byte size, so the bar is time. A sound that would pass 40 seconds is refused, and Save will not write that pack. Silence between drum hits counts, because the unit records it. A full bar fills an empty PO-33. Sounds already stored leave less room.
 
-**Save pack** writes one stereo 16-bit wav per filled slot into a folder: `01.wav` through `16.wav`. **Listen** plays the selected slot. Listen is not a transfer, and it does not change the computer's volume.
+**Save pack** writes one stereo 16-bit wav per filled slot into a folder: `01.wav` through `16.wav`. **Listen** plays the selected slot through **Listen on**. Listen is not a transfer, and it does not change the computer's volume.
 
 This is not a backup squeal. It does not wipe the unit, and it does not store patterns. For each file, hold **record** and that same key, then press Play on Load. Play a melodic file into a key from 1–8, and a drum file into a key from 9–16. A quiet drum hit can be missed. Hold FX until the screen says `tri`, and trim that slice on the unit.
 
@@ -41,7 +41,7 @@ The presets start in a lo-fi pocket: suitcase, stab, and soft Rhodes, an upright
 
 **Save pack** writes the wavs and `clips.json` beside them. **Open clips** reads that file back into the slots. It does not replace audio already in the pack.
 
-The keys preview the tone. They do not write on the grid. Listen and Space are not transfers, and they do not change the computer's volume.
+The keys preview the tone. They do not write on the grid. Listen and Space use **Listen on**. They are not transfers, and they do not change the computer's volume.
 
 ## Build
 
@@ -55,7 +55,7 @@ The binary is `target/release/po33-loader` (`po33-loader.exe` on Windows).
 
 On Windows, a desktop shortcut can point at that exe. Linux and macOS run the same binary.
 
-The last folder and output device are remembered in the user config directory.
+The last folder, the listen device, and the pack output are remembered in the user config directory.
 
 ## Packs
 

@@ -232,6 +232,121 @@ pub fn output_device_names() -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputKind {
+    Jack,
+    Speakers,
+    Display,
+    Wireless,
+    Other,
+}
+
+pub(crate) fn output_kind(name: &str) -> OutputKind {
+    let name = name.to_lowercase();
+    if is_display(&name) {
+        OutputKind::Display
+    } else if is_wireless(&name) {
+        OutputKind::Wireless
+    } else if is_jack(&name) {
+        OutputKind::Jack
+    } else if is_speaker(&name) {
+        OutputKind::Speakers
+    } else {
+        OutputKind::Other
+    }
+}
+
+pub(crate) fn choose_preview(saved: Option<&str>, names: &[String]) -> Option<String> {
+    if let Some(saved) = kept(saved, names) {
+        return Some(saved);
+    }
+    [
+        OutputKind::Speakers,
+        OutputKind::Jack,
+        OutputKind::Other,
+        OutputKind::Wireless,
+        OutputKind::Display,
+    ]
+    .into_iter()
+    .find_map(|kind| first_kind(names, kind))
+}
+
+pub(crate) fn choose_transfer(
+    saved: Option<&str>,
+    names: &[String],
+    preview: Option<&str>,
+) -> Option<String> {
+    if let Some(saved) = kept(saved, names) {
+        return Some(saved);
+    }
+    first_kind(names, OutputKind::Jack)
+        .or_else(|| kept(preview, names))
+        .or_else(|| choose_preview(None, names))
+}
+
+pub(crate) fn pack_output_line(selected: Option<&str>, names: &[String]) -> String {
+    let Some(selected) = selected else {
+        return "No pack output is listed.".into();
+    };
+    let kind = output_kind(selected);
+    if matches!(kind, OutputKind::Speakers | OutputKind::Display) {
+        if let Some(jack) = first_kind(names, OutputKind::Jack) {
+            let which = if kind == OutputKind::Display {
+                "the monitor"
+            } else {
+                "the speakers"
+            };
+            return format!("That output is {which}. Pick {jack}, the jack.");
+        }
+    }
+    format!("The pack plays through {selected}.")
+}
+
+fn kept(saved: Option<&str>, names: &[String]) -> Option<String> {
+    saved.and_then(|saved| names.iter().find(|name| name == &saved).cloned())
+}
+
+fn first_kind(names: &[String], kind: OutputKind) -> Option<String> {
+    names.iter().find(|name| output_kind(name) == kind).cloned()
+}
+
+fn is_display(name: &str) -> bool {
+    name.contains("hdmi")
+        || name.contains("displayport")
+        || name.contains("digital audio")
+        || name.contains("saída digital")
+        || name.contains("saida digital")
+        || numbered_dash(name)
+}
+
+fn numbered_dash(name: &str) -> bool {
+    let rest = name.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest != name && rest.trim_start().starts_with('-')
+}
+
+fn is_wireless(name: &str) -> bool {
+    name.contains("bluetooth") || name.contains("hands-free") || name.contains("hands free")
+}
+
+fn is_jack(name: &str) -> bool {
+    [
+        "headphone",
+        "headset",
+        "auscultador",
+        "line out",
+        "line-out",
+        "line level",
+        "ficha",
+        "aux",
+    ]
+    .iter()
+    .any(|needle| name.contains(needle))
+}
+
+fn is_speaker(name: &str) -> bool {
+    name.contains("speaker") || name.contains("altifalante")
+}
+
 fn output_name(device: &cpal::Device) -> Option<String> {
     device
         .description()
@@ -714,6 +829,80 @@ mod tests {
         let err = decode_stereo(&path).unwrap_err();
         assert!(err.contains("stereo"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn pc_outputs() -> Vec<String> {
+        vec![
+            "1 - LG ULTRAGEAR (AMD High Definition Audio Device)".into(),
+            "Headphone (Realtek(R) Audio)".into(),
+            "Speaker (Realtek(R) Audio)".into(),
+        ]
+    }
+
+    #[test]
+    fn headphone_jack_beats_speakers_and_the_monitor() {
+        let names = pc_outputs();
+        let preview = choose_preview(None, &names);
+        assert_eq!(preview.as_deref(), Some("Speaker (Realtek(R) Audio)"));
+        assert_eq!(
+            choose_transfer(None, &names, preview.as_deref()).as_deref(),
+            Some("Headphone (Realtek(R) Audio)")
+        );
+        assert_eq!(
+            pack_output_line(Some("Headphone (Realtek(R) Audio)"), &names),
+            "The pack plays through Headphone (Realtek(R) Audio)."
+        );
+        assert_eq!(
+            pack_output_line(
+                Some("1 - LG ULTRAGEAR (AMD High Definition Audio Device)"),
+                &names
+            ),
+            "That output is the monitor. Pick Headphone (Realtek(R) Audio), the jack."
+        );
+    }
+
+    #[test]
+    fn only_speakers_stay_the_pack_output() {
+        let names = vec!["Speaker (Realtek(R) Audio)".into()];
+        assert_eq!(
+            choose_transfer(None, &names, Some("Speaker (Realtek(R) Audio)")).as_deref(),
+            Some("Speaker (Realtek(R) Audio)")
+        );
+    }
+
+    #[test]
+    fn a_wireless_headphone_loses_to_the_wired_jack() {
+        let names = vec![
+            "Auscultadores (Bluetooth Hands-Free)".into(),
+            "Headphone (Realtek(R) Audio)".into(),
+            "Speaker (Realtek(R) Audio)".into(),
+        ];
+        assert_eq!(
+            choose_transfer(None, &names, Some("Speaker (Realtek(R) Audio)")).as_deref(),
+            Some("Headphone (Realtek(R) Audio)")
+        );
+    }
+
+    #[test]
+    fn a_saved_pack_output_is_kept() {
+        let names = pc_outputs();
+        assert_eq!(
+            choose_transfer(
+                Some("Speaker (Realtek(R) Audio)"),
+                &names,
+                Some("Speaker (Realtek(R) Audio)")
+            )
+            .as_deref(),
+            Some("Speaker (Realtek(R) Audio)")
+        );
+        assert_eq!(
+            pack_output_line(Some("Speaker (Realtek(R) Audio)"), &names),
+            "That output is the speakers. Pick Headphone (Realtek(R) Audio), the jack."
+        );
+        assert_eq!(
+            choose_transfer(Some("Missing"), &names, Some("Speaker (Realtek(R) Audio)")).as_deref(),
+            Some("Headphone (Realtek(R) Audio)")
+        );
     }
 
     #[test]

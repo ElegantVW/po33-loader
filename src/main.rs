@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kit::Pack;
 use crate::play::{Player, Snapshot};
-use crate::scan::{SoundFile, list_sounds};
+use crate::scan::{list_sounds, SoundFile};
 
 const CELL_W: f32 = 18.0;
 const CELL_H: f32 = 16.0;
@@ -23,6 +23,8 @@ const LABEL_W: f32 = 58.0;
 struct Config {
     folder: Option<PathBuf>,
     device: Option<String>,
+    #[serde(default)]
+    transfer: Option<String>,
 }
 
 struct LoaderApp {
@@ -164,16 +166,15 @@ impl LoaderApp {
         match play::output_device_names() {
             Ok(names) => {
                 self.device_error = None;
-                if self
-                    .config
-                    .device
-                    .as_ref()
-                    .is_some_and(|name| !names.iter().any(|have| have == name))
-                {
-                    self.config.device = None;
-                }
-                if self.config.device.is_none() {
-                    self.config.device = names.first().cloned();
+                let preview = play::choose_preview(self.config.device.as_deref(), &names);
+                let transfer = play::choose_transfer(
+                    self.config.transfer.as_deref(),
+                    &names,
+                    preview.as_deref(),
+                );
+                if self.config.device != preview || self.config.transfer != transfer {
+                    self.config.device = preview;
+                    self.config.transfer = transfer;
                     save_config(&self.config);
                 }
                 self.devices = names;
@@ -201,7 +202,7 @@ impl LoaderApp {
         let Some(path) = self.selected.clone() else {
             return;
         };
-        let Some(device) = self.config.device.clone() else {
+        let Some(device) = self.config.transfer.clone() else {
             return;
         };
         self.prompt = Prompt::None;
@@ -244,6 +245,7 @@ impl eframe::App for LoaderApp {
             }
 
             ui.horizontal(|ui| {
+                ui.label("Listen on");
                 let selected = self
                     .config
                     .device
@@ -330,9 +332,36 @@ impl LoaderApp {
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
+            ui.label("Pack output");
+            let selected = self
+                .config
+                .transfer
+                .clone()
+                .unwrap_or_else(|| "No pack output".to_string());
+            egui::ComboBox::from_id_salt("pack-output")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for name in &self.devices {
+                        if ui
+                            .selectable_label(self.config.transfer.as_deref() == Some(name), name)
+                            .clicked()
+                        {
+                            self.config.transfer = Some(name.clone());
+                            save_config(&self.config);
+                        }
+                    }
+                });
+        });
+        ui.label(play::pack_output_line(
+            self.config.transfer.as_deref(),
+            &self.devices,
+        ));
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
             let can_play = self.ears_clear
                 && self.selected.is_some()
-                && self.config.device.is_some()
+                && self.config.transfer.is_some()
                 && !snap.is_busy();
             if ui
                 .add_enabled(can_play, egui::Button::new("Play"))
