@@ -291,36 +291,33 @@ impl LoaderApp {
         ui.add(egui::ProgressBar::new(self.pack.fraction()).text(self.pack.memory_label()));
         self.note_line(ui);
 
-        let top_h = 372.0;
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), top_h),
-            egui::Layout::left_to_right(egui::Align::Min),
-            |ui| {
-                self.pad_grid(ui);
-                ui.add_space(16.0);
-                self.file_column(ui, snap);
-            },
-        );
-
-        ui.add_space(4.0);
-        ui.label("A pad is record plus that key. A long file is the whole machine.");
-        self.bottom_band(ui, snap);
-    }
-
-    fn bottom_band(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let height = ui.available_height();
-        if height < 48.0 {
-            return;
-        }
-        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
-            if let Some(slot) = self.selected_slot {
-                if slot >= kit::MELODIC_SLOTS {
-                    self.hit_squares(ui, slot);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(440.0);
+                ui.set_min_height(height);
+                self.pad_grid(ui);
+                ui.label("A pad is record plus that key. A long file is the whole machine.");
+                if let Some(slot) = self.selected_slot {
+                    if slot >= kit::MELODIC_SLOTS {
+                        self.hit_squares(ui, slot);
+                    }
                 }
-            }
-            if self.drawing {
-                self.design_view(ui, snap);
-            }
+                if self.drawing {
+                    let rest = ui.available_height().max(160.0);
+                    egui::ScrollArea::both()
+                        .id_salt("draw-column")
+                        .max_height(rest)
+                        .show(ui, |ui| {
+                            self.design_view(ui, snap);
+                        });
+                }
+            });
+            ui.vertical(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(height);
+                self.file_column(ui, snap);
+            });
         });
     }
 
@@ -454,7 +451,8 @@ impl LoaderApp {
     }
 
     fn file_column(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        ui.set_min_width(420.0);
+        ui.vertical(|ui| {
+        ui.set_min_width(280.0);
         ui.label("Pack output");
         let transfer = self
             .config
@@ -478,9 +476,10 @@ impl LoaderApp {
 
         ui.add_space(6.0);
         ui.label("Files");
+        let list_h = (ui.available_height() - 230.0).max(160.0);
         egui::ScrollArea::vertical()
             .id_salt("pack-files")
-            .max_height(150.0)
+            .max_height(list_h)
             .show(ui, |ui| {
                 if self.config.folder.is_none() {
                     ui.label("Choose a folder. Knock lists audio files there and one folder down.");
@@ -609,6 +608,7 @@ impl LoaderApp {
             }
         });
         ui.label("Save writes one file per filled pad, plus clips.json. Those files are sounds, not a transfer signal.");
+        });
     }
 
     fn whole_line(&self, path: &Path) -> String {
