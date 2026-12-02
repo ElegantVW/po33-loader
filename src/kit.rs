@@ -20,10 +20,6 @@ impl Clip {
     pub fn frames(&self) -> u64 {
         (self.pcm.len() / 2) as u64
     }
-
-    pub fn seconds(&self) -> f64 {
-        self.frames() as f64 / RATE as f64
-    }
 }
 
 pub struct Kit {
@@ -69,12 +65,6 @@ impl Kit {
 
     pub fn hit_count(&self) -> usize {
         self.pads.iter().filter(|pad| pad.is_some()).count()
-    }
-
-    pub fn clear(&mut self, index: usize) {
-        if let Some(pad) = self.pads.get_mut(index) {
-            *pad = None;
-        }
     }
 
     pub fn frames(&self) -> u64 {
@@ -197,12 +187,6 @@ impl Pack {
     pub fn clear_drum(&mut self, index: usize) {
         if let Some(kit) = self.drums.get_mut(index) {
             *kit = Kit::new();
-        }
-    }
-
-    pub fn clear_hit(&mut self, drum: usize, hit: usize) {
-        if let Some(kit) = self.drums.get_mut(drum) {
-            kit.clear(hit);
         }
     }
 

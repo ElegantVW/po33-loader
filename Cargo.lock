@@ -1806,6 +1806,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "knock"
+version = "0.2.0"
+dependencies = [
+ "audioadapter-buffers",
+ "cpal",
+ "directories",
+ "eframe",
+ "rfd",
+ "rubato",
+ "serde",
+ "serde_json",
+ "symphonia",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2718,21 +2733,6 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide 0.8.9",
-]
-
-[[package]]
-name = "po33-loader"
-version = "0.1.0"
-dependencies = [
- "audioadapter-buffers",
- "cpal",
- "directories",
- "eframe",
- "rfd",
- "rubato",
- "serde",
- "serde_json",
- "symphonia",
 ]
 
 [[package]]

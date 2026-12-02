@@ -1,8 +1,8 @@
 [package]
-name = "po33-loader"
-version = "0.1.0"
+name = "knock"
+version = "0.2.0"
 edition = "2024"
-description = "Play a soundpack into a Teenage Engineering PO-33, or draw clips into its 40 seconds"
+description = "Sixteen pads for a PO-33. A short sound goes on one pad. A long transfer is the whole machine."
 license = "MIT"
 
 [dependencies]

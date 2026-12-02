@@ -216,6 +216,40 @@ impl Drop for Player {
     }
 }
 
+/// Length of an audio file in seconds, from the container. Does not decode the samples.
+pub fn media_seconds(path: &Path) -> Result<f64, String> {
+    let file = File::open(path)
+        .map_err(|err| format!("Could not open {}: {err}", path.display()))?;
+    let source = MediaSourceStream::new(Box::new(file), Default::default());
+    let hint = hint_from_path(path);
+    let format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|err| format!("Could not read {}: {err}", path.display()))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| "That file has no audio track.".to_string())?;
+    if let (Some(time_base), Some(duration)) = (track.time_base, track.duration) {
+        if let Some(time) = time_base.calc_duration(duration) {
+            return Ok(time.as_secs_f64());
+        }
+    }
+    let rate = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .and_then(|audio| audio.sample_rate)
+        .unwrap_or(0);
+    if let (Some(frames), true) = (track.num_frames, rate > 0) {
+        return Ok(frames as f64 / f64::from(rate));
+    }
+    Err(format!("Could not read the length of {}.", path.display()))
+}
+
 pub fn output_device_names() -> Result<Vec<String>, String> {
     let host = cpal::default_host();
     let devices = host

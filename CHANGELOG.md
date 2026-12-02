@@ -1,0 +1,12 @@
+# Changelog
+
+## 0.2.0
+
+- The window is Knock. The sixteen pads stay on screen, in the PO-33's order.
+- A file longer than 40 seconds, or one whose name contains "backup", is a whole-machine transfer. It is not placed on a pad.
+- A shorter sound goes on one pad and can be sent on its own, which leaves the other slots on the unit alone.
+- Listen stays on the speakers. The pack stays on the jack.
+
+## 0.1.0
+
+- Load a transfer, build a 16-slot pack, and draw clips into the 40 seconds.

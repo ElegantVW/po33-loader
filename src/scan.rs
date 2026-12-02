@@ -41,6 +41,25 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<SoundFile>) -> std::io::Result
     Ok(())
 }
 
+/// How a file is sent to the PO-33.
+///
+/// The unit holds 40 seconds. A longer recording is a whole-machine transfer,
+/// and so is a file whose name says it is a backup. Exactly 40 seconds is one pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferKind {
+    WholeMachine,
+    OnePad,
+}
+
+pub fn transfer_kind(duration_secs: f64, file_name: &str) -> TransferKind {
+    let backup = file_name.to_ascii_lowercase().contains("backup");
+    if duration_secs > 40.0 || backup {
+        TransferKind::WholeMachine
+    } else {
+        TransferKind::OnePad
+    }
+}
+
 fn is_audio(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
@@ -74,5 +93,31 @@ mod tests {
         assert_eq!(labels, vec!["pack/inner.FLAC".to_string(), "top.wav".to_string()]);
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_long_recording_is_the_whole_machine() {
+        assert_eq!(
+            transfer_kind(139.0, "in_the_style_of_burial_kit.wav"),
+            TransferKind::WholeMachine
+        );
+    }
+
+    #[test]
+    fn two_seconds_is_one_pad() {
+        assert_eq!(transfer_kind(2.0, "kick.wav"), TransferKind::OnePad);
+    }
+
+    #[test]
+    fn a_short_file_named_backup_is_the_whole_machine() {
+        assert_eq!(
+            transfer_kind(2.0, "old piano backup.wav"),
+            TransferKind::WholeMachine
+        );
+    }
+
+    #[test]
+    fn exactly_forty_seconds_is_one_pad() {
+        assert_eq!(transfer_kind(40.0, "full.wav"), TransferKind::OnePad);
     }
 }
