@@ -190,6 +190,14 @@ impl Pack {
         }
     }
 
+    pub fn clear_hit(&mut self, drum: usize, hit: usize) {
+        if let Some(kit) = self.drums.get_mut(drum) {
+            if let Some(pad) = kit.pads.get_mut(hit) {
+                *pad = None;
+            }
+        }
+    }
+
     pub fn frames(&self) -> u64 {
         let melodic: u64 = self.melodic.iter().flatten().map(Clip::frames).sum();
         let drums: u64 = self.drums.iter().map(Kit::frames).sum();

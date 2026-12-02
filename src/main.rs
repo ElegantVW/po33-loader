@@ -298,9 +298,7 @@ impl LoaderApp {
         });
 
         ui.add_space(8.0);
-        ui.separator();
-        ui.label("Use a stereo 3.5 mm cable from the pack output into the PO-33 line in. Turn the computer volume all the way up. Disconnect Bluetooth headphones. Turn off spatial sound and audio enhancements.");
-        ui.label("A pad is one key: hold record and that key, then send. The other slots on the unit stay. A whole-machine transfer is different. Hold write + sound + record until the screen says rcv. End means it landed. Err means try again.");
+        ui.label("A pad is record plus that key. A long file is the whole machine.");
 
         if self.drawing {
             ui.add_space(8.0);
@@ -463,7 +461,7 @@ impl LoaderApp {
         ui.label("Files");
         egui::ScrollArea::vertical()
             .id_salt("pack-files")
-            .max_height(160.0)
+            .max_height(176.0)
             .show(ui, |ui| {
                 if self.config.folder.is_none() {
                     ui.label("Choose a folder. Knock lists audio files there and one folder down.");
@@ -538,6 +536,9 @@ impl LoaderApp {
                 "Hold record and key {}, then send. The other slots on the unit stay.",
                 slot + 1
             ));
+            if slot >= kit::MELODIC_SLOTS {
+                self.hit_list(ui, slot);
+            }
         }
 
         ui.horizontal(|ui| {
@@ -645,30 +646,90 @@ impl LoaderApp {
                     "This file is a backup. It is a transfer, not a sample.".into()
                 });
             }
-            Ok(scan::TransferKind::OnePad) => match kit::load_clip(&path) {
-                Ok(clip) => {
-                    let placed = if slot < kit::MELODIC_SLOTS {
-                        self.pack.try_place_melodic(slot, clip)
-                    } else {
-                        let drum = slot - kit::MELODIC_SLOTS;
-                        let Some(hit) = self.pack.drum(drum).and_then(|kit| {
-                            (0..kit::PADS).find(|hit| kit.get(*hit).is_none())
-                        }) else {
-                            self.note = Note::Problem("That drum slot is full.".into());
-                            return;
-                        };
-                        self.pack.try_place_hit(drum, hit, clip)
-                    };
-                    match placed {
-                        Ok(()) => {
-                            self.note = Note::None;
-                            self.selected = Some(path);
+            Ok(scan::TransferKind::OnePad) => self.store_on_pad(path, slot, None),
+            Err(err) => self.note = Note::Problem(err),
+        }
+    }
+
+    fn store_on_pad(&mut self, path: PathBuf, slot: usize, hit: Option<usize>) {
+        match kit::load_clip(&path) {
+            Ok(clip) => {
+                let placed = if slot < kit::MELODIC_SLOTS {
+                    self.pack.try_place_melodic(slot, clip)
+                } else {
+                    let drum = slot - kit::MELODIC_SLOTS;
+                    let hit = match hit {
+                        Some(hit) => hit,
+                        None => {
+                            let Some(hit) = self.pack.drum(drum).and_then(|kit| {
+                                (0..kit::PADS).find(|hit| kit.get(*hit).is_none())
+                            }) else {
+                                self.note = Note::Problem("That drum slot is full.".into());
+                                return;
+                            };
+                            hit
                         }
-                        Err(err) => self.note = Note::Problem(err.message()),
+                    };
+                    self.pack.try_place_hit(drum, hit, clip)
+                };
+                match placed {
+                    Ok(()) => {
+                        self.note = Note::None;
+                        self.selected = Some(path);
                     }
+                    Err(err) => self.note = Note::Problem(err.message()),
                 }
-                Err(err) => self.note = Note::Problem(err),
-            },
+            }
+            Err(err) => self.note = Note::Problem(err),
+        }
+    }
+
+    fn hit_list(&mut self, ui: &mut egui::Ui, slot: usize) {
+        let drum = slot - kit::MELODIC_SLOTS;
+        ui.label(format!("Hits in pad {}", slot + 1));
+        egui::ScrollArea::vertical()
+            .id_salt("drum-hits")
+            .max_height(160.0)
+            .show(ui, |ui| {
+                for hit in 0..kit::PADS {
+                    let name = self
+                        .pack
+                        .drum(drum)
+                        .and_then(|kit| kit.get(hit))
+                        .map(|clip| clip.name.clone());
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "{:>2}  {}",
+                            hit + 1,
+                            name.as_deref().unwrap_or("empty")
+                        ));
+                        if ui.button(format!("Sound {}", hit + 1)).clicked() {
+                            if let Some(path) = self.pick_audio() {
+                                self.place_on_hit(path, slot, hit);
+                            }
+                        }
+                        if ui
+                            .add_enabled(name.is_some(), egui::Button::new(format!("Clear {}", hit + 1)))
+                            .clicked()
+                        {
+                            self.pack.clear_hit(drum, hit);
+                            self.note = Note::None;
+                        }
+                    });
+                }
+            });
+    }
+
+    fn place_on_hit(&mut self, path: PathBuf, slot: usize, hit: usize) {
+        self.select_pad(slot);
+        match self.classify(&path) {
+            Ok(scan::TransferKind::WholeMachine) => {
+                self.selected = Some(path);
+                self.note = Note::Problem(
+                    "This file is a transfer, not a hit.".into(),
+                );
+            }
+            Ok(scan::TransferKind::OnePad) => self.store_on_pad(path, slot, Some(hit)),
             Err(err) => self.note = Note::Problem(err),
         }
     }
@@ -783,25 +844,6 @@ impl LoaderApp {
 
 impl LoaderApp {
     fn design_view(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let height = ui.available_height().max(180.0);
-        egui::ScrollArea::vertical()
-            .id_salt("design-page")
-            .max_height(height)
-            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
-            .show(ui, |ui| {
-                ui.label("PO-33 memory");
-                ui.add(egui::ProgressBar::new(self.pack.fraction()).text(self.pack.memory_label()));
-                match &self.note {
-                    Note::None => {}
-                    Note::Saved(text) | Note::Problem(text) => {
-                        let color = match &self.note {
-                            Note::Problem(_) => egui::Color32::from_rgb(180, 40, 40),
-                            _ => ui.visuals().text_color(),
-                        };
-                        ui.colored_label(color, text);
-                    }
-                }
-
                 ui.horizontal_wrapped(|ui| {
                     for preset in tone::Preset::ALL {
                         let current = self.clips[self.design_slot].tone.preset;
@@ -881,17 +923,6 @@ impl LoaderApp {
                     }
                 });
 
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Slot");
-                    for slot in 0..16 {
-                        if ui
-                            .selectable_label(self.design_slot == slot, format!("Slot {}", slot + 1))
-                            .clicked()
-                        {
-                            self.select_pad(slot);
-                        }
-                    }
-                });
                 let drum_slot = self.design_slot >= kit::MELODIC_SLOTS;
                 ui.horizontal_wrapped(|ui| {
                     if drums && drum_slot && ui.button("To pads").clicked() {
@@ -925,21 +956,7 @@ impl LoaderApp {
                         self.open_clips();
                     }
                 });
-                if snap.show_bar() {
-                    ui.add(egui::ProgressBar::new(snap.fraction()).show_percentage());
-                }
-                let status = snap.label();
-                if !status.is_empty() {
-                    ui.label(status);
-                }
-
-                ui.add_space(8.0);
-                ui.separator();
-                ui.label("Each slot keeps its own clip. Space plays every clip from bar 1 and loops. Listen plays the clip on screen once.");
-                ui.label("Key 5 on the PO-33 plays this pitch. A drawn chord or riff stays that shape on every key. The pattern stays in the app.");
-                ui.label("To pads puts one hit per used drum into a drum slot. Bounce loop stores the two bars as one sound.");
-                ui.label("Save pack also writes clips.json. Open clips reads it back. The keys preview the tone. Z and X move the octave. Neither listen nor Space is a transfer.");
-            });
+                ui.label("Space loops the clips. The keys preview the tone. Neither is a transfer.");
     }
 
     fn design_keys(&mut self, ui: &mut egui::Ui) {
@@ -1297,10 +1314,11 @@ impl LoaderApp {
         egui::ScrollArea::both()
             .id_salt("piano-roll")
             .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
-            .max_height(320.0)
+            .max_height(280.0)
             .show(ui, |ui| {
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-                self.edit_roll(ui, rect, &rows);
+                let clip = ui.clip_rect();
+                self.edit_roll(ui, rect, clip, &rows);
                 let selected = self.selection.clone();
                 draw_roll(
                     ui,
@@ -1316,7 +1334,7 @@ impl LoaderApp {
             });
     }
 
-    fn edit_roll(&mut self, ui: &mut egui::Ui, rect: egui::Rect, rows: &[u8]) {
+    fn edit_roll(&mut self, ui: &mut egui::Ui, rect: egui::Rect, clip: egui::Rect, rows: &[u8]) {
         let pressed = ui.input(|input| input.pointer.primary_pressed());
         let down = ui.input(|input| input.pointer.primary_down());
         let released = ui.input(|input| input.pointer.primary_released());
@@ -1331,33 +1349,37 @@ impl LoaderApp {
             (tone::LOW, tone::HIGH)
         };
 
+        if released {
+            self.finish_gesture();
+        }
+
+        let Some(pos) = pos else {
+            return;
+        };
+        if !clip.contains(pos) {
+            return;
+        }
+
         if pressed {
-            if let Some(pos) = pos {
-                if let Some(pitch) = label_pitch(rect, pos, rows) {
-                    self.preview_pitch(pitch);
-                    return;
-                }
+            if let Some(pitch) = label_pitch(rect, pos, rows) {
+                self.preview_pitch(pitch);
+                return;
             }
         }
 
-        if let Some(pos) = pos {
-            if let Some((pitch, raw_step)) = cell_at(rect, pos, rows) {
-                let step = snap_floor(raw_step, grid);
-                if pressed {
-                    if self.fold {
-                        self.row_lock = Some(rows.to_vec());
-                    }
-                    match self.tool {
-                        Tool::Draw => self.draw_press(pitch, raw_step, step, grid, drums),
-                        Tool::Select => self.select_press(rect, pos, pitch, raw_step, step, shift),
-                    }
-                } else if down {
-                    self.drag(pitch, step, grid, low, high);
+        if let Some((pitch, raw_step)) = cell_at(rect, pos, rows) {
+            let step = snap_floor(raw_step, grid);
+            if pressed {
+                if self.fold {
+                    self.row_lock = Some(rows.to_vec());
                 }
+                match self.tool {
+                    Tool::Draw => self.draw_press(pitch, raw_step, step, grid, drums),
+                    Tool::Select => self.select_press(rect, pos, pitch, raw_step, step, shift),
+                }
+            } else if down {
+                self.drag(pitch, step, grid, low, high);
             }
-        }
-        if released {
-            self.finish_gesture();
         }
     }
 

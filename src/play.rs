@@ -113,7 +113,7 @@ impl Snapshot {
     }
 
     pub fn show_bar(&self) -> bool {
-        self.phase == PHASE_PLAYING || self.phase == PHASE_PREPARING || self.phase == PHASE_DONE
+        self.phase == PHASE_PLAYING || self.phase == PHASE_PREPARING
     }
 
     pub fn fraction(&self) -> f32 {
