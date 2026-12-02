@@ -310,14 +310,21 @@ impl LoaderApp {
                             self.hit_squares(ui, slot);
                         }
                     }
-                    if self.drawing {
-                        ui.set_max_width(stage);
-                        self.design_view(ui, snap, stage);
-                    } else if let Some(slot) = self.selected_slot {
-                        ui.label(format!("Pad {}.", slot + 1));
-                    } else {
-                        ui.label("Choose a pad.");
-                    }
+                    let detail_h = ui.available_height();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(stage, detail_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            if self.drawing {
+                                ui.set_max_width(stage);
+                                self.design_view(ui, snap, stage);
+                            } else if let Some(slot) = self.selected_slot {
+                                ui.label(format!("Pad {}.", slot + 1));
+                            } else {
+                                ui.label("Choose a pad.");
+                            }
+                        },
+                    );
                 },
             );
         });
@@ -453,6 +460,7 @@ impl LoaderApp {
     }
 
     fn file_column(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let column_h = ui.available_height();
         ui.vertical(|ui| {
         ui.label("Pack output");
         let transfer = self
@@ -475,10 +483,11 @@ impl LoaderApp {
             });
         ui.add_space(6.0);
         ui.label("Files");
-        let list_h = (ui.available_height() - 230.0).max(160.0);
+        let list_h = (column_h - 250.0).max(80.0);
         egui::ScrollArea::vertical()
             .id_salt("pack-files")
             .max_height(list_h)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.config.folder.is_none() {
                     ui.label("Choose a folder. Knock lists audio files there and one folder down.");
@@ -965,7 +974,7 @@ impl LoaderApp {
                 } else {
                     None
                 };
-                let roll_h = (ui.available_height() - 120.0).max(80.0);
+                let roll_h = (ui.available_height() - 72.0).max(80.0);
                 self.paint_roll(ui, playhead, roll_h);
 
                 ui.horizontal_wrapped(|ui| {
@@ -1018,7 +1027,6 @@ impl LoaderApp {
                         self.open_clips();
                     }
                 });
-                ui.label("Space loops the clips. The keys preview the tone. Neither is a transfer.");
     }
 
     fn design_keys(&mut self, ui: &mut egui::Ui) {
