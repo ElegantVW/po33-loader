@@ -291,11 +291,9 @@ impl LoaderApp {
         ui.add(egui::ProgressBar::new(self.pack.fraction()).text(self.pack.memory_label()));
         self.note_line(ui);
 
-        let height = ui.available_height();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(420.0);
-                ui.set_min_height(height);
                 self.pad_grid(ui);
                 if let Some(slot) = self.selected_slot {
                     if slot >= kit::MELODIC_SLOTS {
@@ -304,9 +302,8 @@ impl LoaderApp {
                 }
             });
             ui.vertical(|ui| {
-                let center = (ui.available_width() - 300.0).max(240.0);
+                let center = (ui.available_width() - 360.0).max(240.0);
                 ui.set_width(center);
-                ui.set_min_height(height);
                 if self.drawing {
                     self.design_view(ui, snap);
                 } else if let Some(slot) = self.selected_slot {
@@ -316,8 +313,7 @@ impl LoaderApp {
                 }
             });
             ui.vertical(|ui| {
-                ui.set_width(300.0);
-                ui.set_min_height(height);
+                ui.set_width(360.0);
                 self.file_column(ui, snap);
             });
         });
@@ -474,8 +470,6 @@ impl LoaderApp {
                     }
                 }
             });
-        ui.label(play::pack_output_line(self.config.transfer.as_deref()));
-
         ui.add_space(6.0);
         ui.label("Files");
         let list_h = (ui.available_height() - 230.0).max(160.0);
@@ -554,13 +548,6 @@ impl LoaderApp {
             ui.toggle_value(&mut self.drawing, "Draw");
         });
 
-        if let Some(slot) = self.selected_slot {
-            ui.label(format!(
-                "Hold record and key {}, then send. The other slots on the unit stay.",
-                slot + 1
-            ));
-        }
-
         ui.horizontal(|ui| {
             let can_listen = self
                 .selected_slot
@@ -609,7 +596,6 @@ impl LoaderApp {
                 self.save_pack();
             }
         });
-        ui.label("Save writes one file per filled pad, plus clips.json. Those files are sounds, not a transfer signal.");
         });
     }
 
@@ -975,7 +961,7 @@ impl LoaderApp {
                 } else {
                     None
                 };
-                let roll_h = (ui.available_height() - 120.0).max(120.0);
+                let roll_h = (ui.available_height() - 96.0).clamp(160.0, 280.0);
                 self.paint_roll(ui, playhead, roll_h);
 
                 ui.horizontal_wrapped(|ui| {

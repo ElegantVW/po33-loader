@@ -318,6 +318,7 @@ pub(crate) fn choose_transfer(
         .or_else(|| choose_preview(None, names))
 }
 
+#[cfg(test)]
 pub(crate) fn pack_output_line(selected: Option<&str>) -> String {
     match selected {
         Some(selected) => format!("The pack plays through {selected}."),
