@@ -11,6 +11,7 @@
 - The file names stack in a column beside the pads. They do not run off in one row.
 - The window is pads, the roll, and the files. Draw uses the center. The file column is the right edge.
 - The roll stops above the key names. The file column no longer wraps a sentence in half.
+- The browser is on the left. The roll is the band under the pads, and it stays inside the window.
 
 ## 0.1.0
 

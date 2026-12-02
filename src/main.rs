@@ -15,7 +15,6 @@ use crate::kit::Pack;
 use crate::play::{Player, Snapshot};
 use crate::scan::{list_sounds, SoundFile};
 
-const CELL_W: f32 = 18.0;
 const CELL_H: f32 = 16.0;
 const LABEL_W: f32 = 58.0;
 const GROUND: egui::Color32 = egui::Color32::from_rgb(0x1a, 0x0a, 0x12);
@@ -291,31 +290,36 @@ impl LoaderApp {
         ui.add(egui::ProgressBar::new(self.pack.fraction()).text(self.pack.memory_label()));
         self.note_line(ui);
 
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(420.0);
-                self.pad_grid(ui);
-                if let Some(slot) = self.selected_slot {
-                    if slot >= kit::MELODIC_SLOTS {
-                        self.hit_squares(ui, slot);
+        let width = ui.available_width();
+        let height = ui.available_height();
+        let browser = 300.0_f32.min(width * 0.32);
+        let stage = (width - browser).max(0.0);
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(browser, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| self.file_column(ui, snap),
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(stage, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    self.pad_grid(ui);
+                    if let Some(slot) = self.selected_slot {
+                        if slot >= kit::MELODIC_SLOTS {
+                            self.hit_squares(ui, slot);
+                        }
                     }
-                }
-            });
-            ui.vertical(|ui| {
-                let center = (ui.available_width() - 360.0).max(240.0);
-                ui.set_width(center);
-                if self.drawing {
-                    self.design_view(ui, snap);
-                } else if let Some(slot) = self.selected_slot {
-                    ui.label(format!("Pad {}.", slot + 1));
-                } else {
-                    ui.label("Choose a pad.");
-                }
-            });
-            ui.vertical(|ui| {
-                ui.set_width(360.0);
-                self.file_column(ui, snap);
-            });
+                    if self.drawing {
+                        ui.set_max_width(stage);
+                        self.design_view(ui, snap, stage);
+                    } else if let Some(slot) = self.selected_slot {
+                        ui.label(format!("Pad {}.", slot + 1));
+                    } else {
+                        ui.label("Choose a pad.");
+                    }
+                },
+            );
         });
     }
 
@@ -450,7 +454,6 @@ impl LoaderApp {
 
     fn file_column(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.vertical(|ui| {
-        ui.set_min_width(280.0);
         ui.label("Pack output");
         let transfer = self
             .config
@@ -896,7 +899,8 @@ impl LoaderApp {
 }
 
 impl LoaderApp {
-    fn design_view(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+    fn design_view(&mut self, ui: &mut egui::Ui, snap: &Snapshot, width: f32) {
+                ui.set_max_width(width);
                 ui.spacing_mut().slider_width = 88.0;
                 ui.horizontal_wrapped(|ui| {
                     for preset in tone::Preset::ALL {
@@ -961,7 +965,7 @@ impl LoaderApp {
                 } else {
                     None
                 };
-                let roll_h = (ui.available_height() - 96.0).clamp(160.0, 280.0);
+                let roll_h = (ui.available_height() - 120.0).max(80.0);
                 self.paint_roll(ui, playhead, roll_h);
 
                 ui.horizontal_wrapped(|ui| {
@@ -1287,13 +1291,13 @@ impl LoaderApp {
         let preset = self.clips[self.design_slot].tone.preset;
         if preset.is_rhodes() {
             let knobs = &mut self.clips[self.design_slot].tone.rhodes;
-            ui.add(egui::Slider::new(&mut knobs.tone, 0.0..=1.0).text("Tone"));
-            ui.add(egui::Slider::new(&mut knobs.click, 0.0..=1.0).text("Click"));
-            ui.add(egui::Slider::new(&mut knobs.tremolo, 0.0..=1.0).text("Tremolo"));
-            ui.add(egui::Slider::new(&mut knobs.tremolo_rate, 2.0..=8.0).text("Tremolo rate"));
-            ui.add(egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
-            ui.add(egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
-            ui.add(egui::Slider::new(&mut knobs.decay, 0.15..=4.0).text("Decay"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.tone, 0.0..=1.0).text("Tone"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.click, 0.0..=1.0).text("Click"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.tremolo, 0.0..=1.0).text("Tremolo"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.tremolo_rate, 2.0..=8.0).text("Tremolo rate"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.decay, 0.15..=4.0).text("Decay"));
         } else if preset.is_synth() {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Wave A");
@@ -1322,34 +1326,35 @@ impl LoaderApp {
                 }
             });
             let knobs = &mut self.clips[self.design_slot].tone.synth;
-            ui.add(egui::Slider::new(&mut knobs.detune, -40.0..=40.0).text("Detune"));
-            ui.add(egui::Slider::new(&mut knobs.b_mix, 0.0..=1.0).text("B"));
-            ui.add(egui::Slider::new(&mut knobs.noise, 0.0..=1.0).text("Noise"));
-            ui.add(
+            fit_slider(ui, egui::Slider::new(&mut knobs.detune, -40.0..=40.0).text("Detune"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.b_mix, 0.0..=1.0).text("B"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.noise, 0.0..=1.0).text("Noise"));
+            fit_slider(
+                ui,
                 egui::Slider::new(&mut knobs.cutoff, 40.0..=12_000.0)
                     .logarithmic(true)
                     .text("Cutoff"),
             );
-            ui.add(egui::Slider::new(&mut knobs.resonance, 0.0..=1.0).text("Resonance"));
-            ui.add(egui::Slider::new(&mut knobs.filter_env, 0.0..=4.0).text("Filter envelope"));
-            ui.add(egui::Slider::new(&mut knobs.attack, 0.001..=1.5).text("Attack"));
-            ui.add(egui::Slider::new(&mut knobs.decay, 0.05..=2.0).text("Decay"));
-            ui.add(egui::Slider::new(&mut knobs.sustain, 0.0..=1.0).text("Sustain"));
-            ui.add(egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
-            ui.add(egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.resonance, 0.0..=1.0).text("Resonance"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.filter_env, 0.0..=4.0).text("Filter envelope"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.attack, 0.001..=1.5).text("Attack"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.decay, 0.05..=2.0).text("Decay"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.sustain, 0.0..=1.0).text("Sustain"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
         } else if preset.is_pluck() {
             let knobs = &mut self.clips[self.design_slot].tone.pluck;
-            ui.add(egui::Slider::new(&mut knobs.tone, 0.0..=1.0).text("Tone"));
-            ui.add(egui::Slider::new(&mut knobs.decay, 0.05..=2.0).text("Decay"));
-            ui.add(egui::Slider::new(&mut knobs.mute, 0.0..=1.0).text("Mute"));
-            ui.add(egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
-            ui.add(egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.tone, 0.0..=1.0).text("Tone"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.decay, 0.05..=2.0).text("Decay"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.mute, 0.0..=1.0).text("Mute"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.chorus, 0.0..=1.0).text("Chorus"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.tape, 0.0..=1.0).text("Tape"));
         } else if preset.is_eight() {
             let knobs = &mut self.clips[self.design_slot].tone.eight;
-            ui.add(egui::Slider::new(&mut knobs.decay, 0.05..=3.0).text("Decay"));
-            ui.add(egui::Slider::new(&mut knobs.punch, 0.0..=1.0).text("Punch"));
-            ui.add(egui::Slider::new(&mut knobs.click, 0.0..=1.0).text("Click"));
-            ui.add(egui::Slider::new(&mut knobs.drive, 0.0..=1.0).text("Drive"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.decay, 0.05..=3.0).text("Decay"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.punch, 0.0..=1.0).text("Punch"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.click, 0.0..=1.0).text("Click"));
+            fit_slider(ui, egui::Slider::new(&mut knobs.drive, 0.0..=1.0).text("Drive"));
         } else {
             ui.label(
                 "Kick, snare, closed hat, open hat, clap, rim, shaker, perc. One row is one pad.",
@@ -1365,18 +1370,20 @@ impl LoaderApp {
         } else {
             roll_rows(&self.clips[slot].roll, drums, self.fold)
         };
+        let cell_w = ((ui.available_width() - LABEL_W - 8.0) / f32::from(tone::STEPS)).clamp(8.0, 18.0);
         let size = egui::vec2(
-            LABEL_W + f32::from(tone::STEPS) * CELL_W,
+            LABEL_W + f32::from(tone::STEPS) * cell_w,
             rows.len() as f32 * CELL_H,
         );
-        egui::ScrollArea::both()
+        egui::ScrollArea::vertical()
             .id_salt("piano-roll")
             .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
             .max_height(height)
+            .max_width(ui.available_width())
             .show(ui, |ui| {
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
                 let clip = ui.clip_rect();
-                self.edit_roll(ui, rect, clip, &rows);
+                self.edit_roll(ui, rect, clip, &rows, cell_w);
                 let selected = self.selection.clone();
                 draw_roll(
                     ui,
@@ -1386,13 +1393,21 @@ impl LoaderApp {
                     drums,
                     &selected,
                     playhead,
+                    cell_w,
                 );
                 // The drag response keeps the pointer claim so the page does not take it.
                 let _ = response;
             });
     }
 
-    fn edit_roll(&mut self, ui: &mut egui::Ui, rect: egui::Rect, clip: egui::Rect, rows: &[u8]) {
+    fn edit_roll(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        clip: egui::Rect,
+        rows: &[u8],
+        cell_w: f32,
+    ) {
         let pressed = ui.input(|input| input.pointer.primary_pressed());
         let down = ui.input(|input| input.pointer.primary_down());
         let released = ui.input(|input| input.pointer.primary_released());
@@ -1425,7 +1440,7 @@ impl LoaderApp {
             }
         }
 
-        if let Some((pitch, raw_step)) = cell_at(rect, pos, rows) {
+        if let Some((pitch, raw_step)) = cell_at(rect, pos, rows, cell_w) {
             let step = snap_floor(raw_step, grid);
             if pressed {
                 if self.fold {
@@ -1433,7 +1448,9 @@ impl LoaderApp {
                 }
                 match self.tool {
                     Tool::Draw => self.draw_press(pitch, raw_step, step, grid, drums),
-                    Tool::Select => self.select_press(rect, pos, pitch, raw_step, step, shift),
+                    Tool::Select => {
+                        self.select_press(rect, pos, pitch, raw_step, step, shift, cell_w);
+                    }
                 }
             } else if down {
                 self.drag(pitch, step, grid, low, high);
@@ -1481,6 +1498,7 @@ impl LoaderApp {
         raw_step: u8,
         step: u8,
         shift: bool,
+        cell_w: f32,
     ) {
         let slot = self.design_slot;
         let Some(index) = self.clips[slot].roll.index_covering(pitch, raw_step) else {
@@ -1504,7 +1522,7 @@ impl LoaderApp {
         let note = self.clips[slot].roll.notes()[index];
         let base = self.clips[slot].roll.clone();
         self.before_edit = Some(base.clone());
-        if on_note_edge(rect, &note, pos) {
+        if on_note_edge(rect, &note, pos, cell_w) {
             self.gesture = Some(Gesture::Resize { index, base });
         } else {
             self.gesture = Some(Gesture::Move {
@@ -1608,6 +1626,7 @@ fn draw_roll(
     drums: bool,
     selected: &[usize],
     playhead: Option<f32>,
+    cell_w: f32,
 ) {
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
@@ -1615,7 +1634,7 @@ fn draw_roll(
         let y = rect.top() + row as f32 * CELL_H;
         let row_rect = egui::Rect::from_min_size(
             egui::pos2(rect.left() + LABEL_W, y),
-            egui::vec2(f32::from(tone::STEPS) * CELL_W, CELL_H),
+            egui::vec2(f32::from(tone::STEPS) * cell_w, CELL_H),
         );
         if !drums && is_black(pitch) {
             painter.rect_filled(row_rect, 0.0, egui::Color32::from_black_alpha(40));
@@ -1642,7 +1661,7 @@ fn draw_roll(
         }
     }
     for step in 0..tone::STEPS {
-        let x = rect.left() + LABEL_W + f32::from(step) * CELL_W;
+        let x = rect.left() + LABEL_W + f32::from(step) * cell_w;
         let strong = step % 16 == 0;
         let beat = step % 4 == 0;
         if beat {
@@ -1661,9 +1680,9 @@ fn draw_roll(
         let Some(row) = rows.iter().position(|pitch| *pitch == note.pitch) else {
             continue;
         };
-        let x = rect.left() + LABEL_W + f32::from(note.start) * CELL_W + 1.0;
+        let x = rect.left() + LABEL_W + f32::from(note.start) * cell_w + 1.0;
         let y = rect.top() + row as f32 * CELL_H + 1.0;
-        let width = f32::from(note.length) * CELL_W - 2.0;
+        let width = f32::from(note.length) * cell_w - 2.0;
         let color = if selected.contains(&index) {
             egui::Color32::from_rgb(244, 214, 150)
         } else {
@@ -1676,7 +1695,7 @@ fn draw_roll(
         );
     }
     if let Some(fraction) = playhead {
-        let x = rect.left() + LABEL_W + fraction.clamp(0.0, 1.0) * f32::from(tone::STEPS) * CELL_W;
+        let x = rect.left() + LABEL_W + fraction.clamp(0.0, 1.0) * f32::from(tone::STEPS) * cell_w;
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
             egui::Stroke::new(1.5, egui::Color32::WHITE),
@@ -1684,7 +1703,7 @@ fn draw_roll(
     }
 }
 
-fn cell_at(rect: egui::Rect, pos: egui::Pos2, rows: &[u8]) -> Option<(u8, u8)> {
+fn cell_at(rect: egui::Rect, pos: egui::Pos2, rows: &[u8], cell_w: f32) -> Option<(u8, u8)> {
     if !rect.contains(pos) {
         return None;
     }
@@ -1693,7 +1712,7 @@ fn cell_at(rect: egui::Rect, pos: egui::Pos2, rows: &[u8]) -> Option<(u8, u8)> {
     if x < 0.0 || y < 0.0 {
         return None;
     }
-    let step = (x / CELL_W) as u8;
+    let step = (x / cell_w) as u8;
     let row = (y / CELL_H) as usize;
     if step >= tone::STEPS || row >= rows.len() {
         return None;
@@ -1714,8 +1733,8 @@ fn label_pitch(rect: egui::Rect, pos: egui::Pos2, rows: &[u8]) -> Option<u8> {
     rows.get(row).copied()
 }
 
-fn on_note_edge(rect: egui::Rect, note: &tone::Note, pos: egui::Pos2) -> bool {
-    let end_x = rect.left() + LABEL_W + f32::from(note.start + note.length) * CELL_W;
+fn on_note_edge(rect: egui::Rect, note: &tone::Note, pos: egui::Pos2, cell_w: f32) -> bool {
+    let end_x = rect.left() + LABEL_W + f32::from(note.start + note.length) * cell_w;
     pos.x >= end_x - 6.0 && pos.x <= end_x + 2.0
 }
 
@@ -1726,6 +1745,17 @@ fn snap_floor(step: u8, grid: u8) -> u8 {
 
 fn is_black(pitch: u8) -> bool {
     matches!(pitch % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+fn fit_slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(168.0, 20.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.spacing_mut().slider_width = 70.0;
+            ui.add(slider);
+        },
+    );
 }
 
 fn note_name(pitch: u8) -> String {
