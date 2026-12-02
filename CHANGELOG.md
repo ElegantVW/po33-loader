@@ -5,7 +5,7 @@
 - The window is Knock. The sixteen pads stay on screen, in the PO-33's order.
 - A file longer than 40 seconds, or one whose name contains "backup", is a whole-machine transfer. It is not placed on a pad.
 - A shorter sound goes on one pad and can be sent on its own, which leaves the other slots on the unit alone.
-- Listen stays on the speakers. The pack stays on the jack.
+- Listen stays on the speakers. The pack stays on the output you chose. The window names that device and does not tell you to leave a monitor.
 
 ## 0.1.0
 

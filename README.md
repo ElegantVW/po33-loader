@@ -29,7 +29,7 @@ A file longer than 40 seconds is a whole-machine transfer. So is a file whose na
 
 A file of 40 seconds or less, and not named as a backup, is one sound. **Send this pad** plays that pad only. Hold **record** and the same key, from 1 to 16. The other slots on the unit stay.
 
-**Listen on** is the speakers. **Pack output** is the jack the cable is plugged into. When Windows lists a headphone jack, the pack uses that jack. Listen never opens the pack output, and the pack never opens the speakers. Knock does not change the computer's volume.
+**Listen on** is where clips are heard. **Pack output** is the device the cable is plugged into. A first launch prefers a headphone jack when Windows lists one and nothing has been chosen yet. A choice you make is kept, including a monitor. Listen never opens the pack output, and the pack never opens the listen device. Knock does not change the computer's volume.
 
 1. Plug a stereo 3.5 mm cable from the pack output into the PO-33 line in on the left side. If the jack does not appear, press **Refresh devices**.
 2. Turn the computer volume all the way up. Disconnect Bluetooth headphones. Turn off spatial sound and audio enhancements on that output. Those break the signal.

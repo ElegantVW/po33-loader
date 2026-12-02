@@ -318,22 +318,11 @@ pub(crate) fn choose_transfer(
         .or_else(|| choose_preview(None, names))
 }
 
-pub(crate) fn pack_output_line(selected: Option<&str>, names: &[String]) -> String {
-    let Some(selected) = selected else {
-        return "No pack output is listed.".into();
-    };
-    let kind = output_kind(selected);
-    if matches!(kind, OutputKind::Speakers | OutputKind::Display) {
-        if let Some(jack) = first_kind(names, OutputKind::Jack) {
-            let which = if kind == OutputKind::Display {
-                "the monitor"
-            } else {
-                "the speakers"
-            };
-            return format!("That output is {which}. Pick {jack}, the jack.");
-        }
+pub(crate) fn pack_output_line(selected: Option<&str>) -> String {
+    match selected {
+        Some(selected) => format!("The pack plays through {selected}."),
+        None => "No pack output is listed.".into(),
     }
-    format!("The pack plays through {selected}.")
 }
 
 fn kept(saved: Option<&str>, names: &[String]) -> Option<String> {
@@ -883,15 +872,12 @@ mod tests {
             Some("Headphone (Realtek(R) Audio)")
         );
         assert_eq!(
-            pack_output_line(Some("Headphone (Realtek(R) Audio)"), &names),
+            pack_output_line(Some("Headphone (Realtek(R) Audio)")),
             "The pack plays through Headphone (Realtek(R) Audio)."
         );
         assert_eq!(
-            pack_output_line(
-                Some("1 - LG ULTRAGEAR (AMD High Definition Audio Device)"),
-                &names
-            ),
-            "That output is the monitor. Pick Headphone (Realtek(R) Audio), the jack."
+            pack_output_line(Some("1 - LG ULTRAGEAR (AMD High Definition Audio Device)")),
+            "The pack plays through 1 - LG ULTRAGEAR (AMD High Definition Audio Device)."
         );
     }
 
@@ -930,8 +916,8 @@ mod tests {
             Some("Speaker (Realtek(R) Audio)")
         );
         assert_eq!(
-            pack_output_line(Some("Speaker (Realtek(R) Audio)"), &names),
-            "That output is the speakers. Pick Headphone (Realtek(R) Audio), the jack."
+            pack_output_line(Some("Speaker (Realtek(R) Audio)")),
+            "The pack plays through Speaker (Realtek(R) Audio)."
         );
         assert_eq!(
             choose_transfer(Some("Missing"), &names, Some("Speaker (Realtek(R) Audio)")).as_deref(),

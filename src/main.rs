@@ -457,10 +457,7 @@ impl LoaderApp {
                     }
                 }
             });
-        ui.label(play::pack_output_line(
-            self.config.transfer.as_deref(),
-            &self.devices,
-        ));
+        ui.label(play::pack_output_line(self.config.transfer.as_deref()));
 
         ui.add_space(6.0);
         ui.label("Files");
