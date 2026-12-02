@@ -9,6 +9,7 @@
 - A click below the roll no longer plants a note. A drum pad shows its sixteen hits.
 - The pads and the files stay in the top of the window. Draw and the hits use the space below. Preview plays a short file on the speakers.
 - The file names stack in a column beside the pads. They do not run off in one row.
+- The window is pads, the roll, and the files. Draw uses the center. The file column is the right edge.
 
 ## 0.1.0
 

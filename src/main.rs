@@ -294,27 +294,29 @@ impl LoaderApp {
         let height = ui.available_height();
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(440.0);
+                ui.set_width(420.0);
                 ui.set_min_height(height);
                 self.pad_grid(ui);
-                ui.label("A pad is record plus that key. A long file is the whole machine.");
                 if let Some(slot) = self.selected_slot {
                     if slot >= kit::MELODIC_SLOTS {
                         self.hit_squares(ui, slot);
                     }
                 }
+            });
+            ui.vertical(|ui| {
+                let center = (ui.available_width() - 300.0).max(240.0);
+                ui.set_width(center);
+                ui.set_min_height(height);
                 if self.drawing {
-                    let rest = ui.available_height().max(160.0);
-                    egui::ScrollArea::both()
-                        .id_salt("draw-column")
-                        .max_height(rest)
-                        .show(ui, |ui| {
-                            self.design_view(ui, snap);
-                        });
+                    self.design_view(ui, snap);
+                } else if let Some(slot) = self.selected_slot {
+                    ui.label(format!("Pad {}.", slot + 1));
+                } else {
+                    ui.label("Choose a pad.");
                 }
             });
             ui.vertical(|ui| {
-                ui.set_min_width(ui.available_width());
+                ui.set_width(300.0);
                 ui.set_min_height(height);
                 self.file_column(ui, snap);
             });
@@ -909,9 +911,7 @@ impl LoaderApp {
 
 impl LoaderApp {
     fn design_view(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_max_width(300.0);
+                ui.spacing_mut().slider_width = 88.0;
                 ui.horizontal_wrapped(|ui| {
                     for preset in tone::Preset::ALL {
                         let current = self.clips[self.design_slot].tone.preset;
@@ -922,8 +922,10 @@ impl LoaderApp {
                     }
                 });
 
-                ui.spacing_mut().slider_width = 160.0;
-                self.tone_knobs(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().slider_width = 88.0;
+                    self.tone_knobs(ui);
+                });
                 ui.horizontal_wrapped(|ui| {
                     let draw = self.tool == Tool::Draw;
                     if ui.selectable_label(draw, "Draw").clicked() {
@@ -968,9 +970,6 @@ impl LoaderApp {
                 } else {
                     "Click a note to select it. Shift-click adds. Drag the body to move, or the right edge to change the length."
                 });
-            });
-            ui.vertical(|ui| {
-                ui.set_min_width(ui.available_width());
                 let playhead = if snap.looping && snap.is_playing() {
                     Some(snap.fraction())
                 } else {
@@ -1030,8 +1029,6 @@ impl LoaderApp {
                     }
                 });
                 ui.label("Space loops the clips. The keys preview the tone. Neither is a transfer.");
-            });
-        });
     }
 
     fn design_keys(&mut self, ui: &mut egui::Ui) {
@@ -1904,7 +1901,7 @@ fn save_config(config: &Config) {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1040.0, 980.0])
+            .with_inner_size([1360.0, 820.0])
             .with_title("Knock"),
         ..Default::default()
     };
