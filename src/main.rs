@@ -877,39 +877,54 @@ impl LoaderApp {
             return;
         }
         let drum = slot - kit::MELODIC_SLOTS;
-        let gap = 4.0;
-        let hit_w = ((width - 70.0 - gap * 15.0) / 16.0).clamp(16.0, 42.0);
-        ui.horizontal(|ui| {
-            ui.allocate_ui(egui::vec2(70.0, hit_w), |ui| {
-                ui.label("hits");
+        let width = width.min(ui.available_width());
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding = egui::vec2(0.0, 0.0);
+            let gap = 4.0;
+            let label_w = 44.0;
+            let clear_w = 72.0;
+            let hit_w = ((width - label_w - clear_w - gap * 17.0) / 16.0).max(8.0);
+            ui.horizontal(|ui| {
+                ui.set_max_width(width);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(label_w, 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label("hits");
+                    },
+                );
+                for hit in 0..kit::PADS {
+                    let filled = self
+                        .pack
+                        .drum(drum)
+                        .and_then(|kit| kit.get(hit))
+                        .is_some();
+                    let mut button = egui::Button::new(
+                        egui::RichText::new(format!("{}", hit + 1))
+                            .color(if filled { GROUND } else { PAPER }),
+                    )
+                    .fill(if filled { LIT } else { DIM });
+                    if self.chosen_hit == Some(hit) {
+                        button = button.stroke(egui::Stroke::new(2.0, MARK));
+                    }
+                    let response = ui.add_sized([hit_w, 22.0], button);
+                    if let Some(path) = response.dnd_release_payload::<PathBuf>() {
+                        self.place_on_hit(path.as_ref().clone(), slot, hit);
+                    } else if response.clicked() {
+                        self.chosen_hit = Some(hit);
+                    }
+                }
+                if ui
+                    .add_sized([clear_w, 22.0], egui::Button::new("Clear hit"))
+                    .clicked()
+                {
+                    if let Some(hit) = self.chosen_hit {
+                        self.pack.clear_hit(drum, hit);
+                        self.note = Note::None;
+                    }
+                }
             });
-            for hit in 0..kit::PADS {
-                let filled = self
-                    .pack
-                    .drum(drum)
-                    .and_then(|kit| kit.get(hit))
-                    .is_some();
-                let mut button = egui::Button::new(
-                    egui::RichText::new(format!("{}", hit + 1)).color(if filled { GROUND } else { PAPER }),
-                )
-                .min_size(egui::vec2(hit_w, 28.0))
-                .fill(if filled { LIT } else { DIM });
-                if self.chosen_hit == Some(hit) {
-                    button = button.stroke(egui::Stroke::new(2.0, MARK));
-                }
-                let response = ui.add(button);
-                if let Some(path) = response.dnd_release_payload::<PathBuf>() {
-                    self.place_on_hit(path.as_ref().clone(), slot, hit);
-                } else if response.clicked() {
-                    self.chosen_hit = Some(hit);
-                }
-            }
-            if ui.button("Clear hit").clicked() {
-                if let Some(hit) = self.chosen_hit {
-                    self.pack.clear_hit(drum, hit);
-                    self.note = Note::None;
-                }
-            }
         });
     }
 
