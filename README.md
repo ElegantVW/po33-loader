@@ -36,7 +36,7 @@ A file of 40 seconds or less, and not named as a backup, is one sound. **Send th
 
 ## Draw
 
-Each pad keeps its own clip: an instrument, its knobs, and the notes. **Keys** (shortcut **M**) holds the letter keys as one chord and only plays it. **Piano** shows one octave; shift-click latches a key. Neither writes on the roll. **B** is Draw and **V** is Select on the roll. **Ctrl+Z** undoes a finished gesture. **Use in slot** bakes the clip into that pad. One drawn note becomes a scale on the PO-33, and key 5 plays the original pitch. A drawn chord or riff stays that shape on every key. A drum clip can go **To pads** or **Bounce loop**.
+Each pad keeps its own clip: an instrument, its knobs, and the notes. **Keys** (shortcut **M**) holds the letter keys as one chord and only plays it. A second note does not cut the one that is already ringing. **Piano** shows one octave; shift-click latches a key. Neither writes on the roll. Click a file to preview it. A full backup says so and opens onto the pads instead. Arrow keys move through the list after a file is clicked, and **Preview** plays each short file as the selection moves. Drag a file onto a pad to place it. **B** is Draw and **V** is Select on the roll. **Ctrl+Z** undoes a finished gesture. **Use in slot** bakes the clip into that pad. One drawn note becomes a scale on the PO-33, and key 5 plays the original pitch. A drawn chord or riff stays that shape on every key. A drum clip can go **To pads** or **Bounce loop**.
 
 The presets start in a lo-fi pocket: suitcase, stab, and soft Rhodes, an upright, a detuned saw pad, a soft resonant bass, a sine sub, a muted pluck, a bell pluck, an 808, and a drum rack.
 

@@ -43,6 +43,7 @@ struct LoaderApp {
     device_error: Option<String>,
     prompt: Prompt,
     player: Player,
+    mixer: play::Mixer,
     pack: Pack,
     pack_name: String,
     selected_slot: Option<usize>,
@@ -70,6 +71,8 @@ struct LoaderApp {
     pointer_pitch: Option<u8>,
     sounding: Vec<u8>,
     backup_rx: Option<Receiver<Result<backup::Opened, String>>>,
+    browser_keys: bool,
+    file_preview: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,6 +124,7 @@ impl LoaderApp {
             device_error: None,
             prompt: Prompt::None,
             player: Player::new(),
+            mixer: play::Mixer::new(),
             pack: Pack::new(),
             pack_name: "my-pack".to_string(),
             selected_slot: None,
@@ -148,6 +152,8 @@ impl LoaderApp {
             pointer_pitch: None,
             sounding: Vec::new(),
             backup_rx: None,
+            browser_keys: false,
+            file_preview: true,
             config,
         };
         app.reload_folder();
@@ -227,6 +233,7 @@ impl LoaderApp {
             return;
         };
         self.prompt = Prompt::None;
+        self.mixer.stop();
         self.player.play(path, device);
     }
 }
@@ -241,6 +248,7 @@ impl eframe::App for LoaderApp {
 
         self.design_keys(ui);
         self.play_computer_keys(ui);
+        self.browse_keys(ui);
 
         egui::CentralPanel::default().show(ui, |ui| {
             self.face(ui, &snap);
@@ -504,8 +512,14 @@ impl LoaderApp {
         }
         let response = ui.add(button.sense(egui::Sense::click_and_drag()));
         self.pad_rects[slot] = response.rect;
-        if response.clicked() {
+        if let Some(path) = response.dnd_release_payload::<PathBuf>() {
+            self.place_on_pad(path.as_ref().clone(), slot);
+        } else if response.clicked() {
+            self.browser_keys = false;
             self.select_pad(slot);
+            if slot < kit::MELODIC_SLOTS && self.pack.melodic(slot).is_some() {
+                self.play_melodic(slot);
+            }
         }
         if response.drag_stopped() {
             if let Some(pos) = ui.input(|input| input.pointer.interact_pos()) {
@@ -552,6 +566,7 @@ impl LoaderApp {
         }
         ui.horizontal(|ui| {
             ui.label("Files");
+            ui.toggle_value(&mut self.file_preview, "Preview");
             if ui.button("Choose folder").clicked() {
                 self.choose_folder();
             }
@@ -563,6 +578,7 @@ impl LoaderApp {
             .id_salt("pack-files")
             .max_height(list_h)
             .auto_shrink([false, false])
+            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -574,15 +590,27 @@ impl LoaderApp {
                 let mut chosen = None;
                 for file in &self.files {
                     let on = self.selected.as_ref() == Some(&file.path);
-                    if ui.selectable_label(on, &file.label).clicked() {
+                    let id = ui.make_persistent_id(("file-drag", &file.path));
+                    let row = ui.dnd_drag_source(id, file.path.clone(), |ui| {
+                        ui.selectable_label(on, &file.label)
+                    });
+                    if row.inner.clicked() {
                         chosen = Some(file.path.clone());
                     }
                 }
                 if let Some(path) = chosen {
+                    self.browser_keys = true;
                     self.selected = Some(path.clone());
-                    self.note = Note::None;
-                    if matches!(self.classify(&path), Ok(scan::TransferKind::WholeMachine)) {
-                        self.open_backup(path);
+                    match self.classify(&path) {
+                        Ok(scan::TransferKind::WholeMachine) => {
+                            self.note = Note::Saved("This file is a full backup.".into());
+                            self.open_backup(path);
+                        }
+                        Ok(scan::TransferKind::OnePad) => {
+                            self.note = Note::None;
+                            self.preview_file(path);
+                        }
+                        Err(err) => self.note = Note::Problem(err),
                     }
                 }
             });
@@ -813,16 +841,10 @@ impl LoaderApp {
                     "That file is a transfer. Preview plays a sound, not the signal.".into(),
                 );
             }
-            Ok(scan::TransferKind::OnePad) => {
-                let Some(device) = self.config.device.clone() else {
-                    self.note = Note::Problem("Choose an output device first.".into());
-                    return;
-                };
-                match kit::load_clip(&path) {
-                    Ok(clip) => self.player.listen(clip.pcm, kit::RATE, device),
-                    Err(err) => self.note = Note::Problem(err),
-                }
-            }
+            Ok(scan::TransferKind::OnePad) => match kit::load_clip(&path) {
+                Ok(clip) => self.hear(clip.pcm),
+                Err(err) => self.note = Note::Problem(err),
+            },
             Err(err) => self.note = Note::Problem(err),
         }
     }
@@ -855,7 +877,10 @@ impl LoaderApp {
                 if self.chosen_hit == Some(hit) {
                     button = button.stroke(egui::Stroke::new(2.0, MARK));
                 }
-                if ui.add(button).clicked() {
+                let response = ui.add(button);
+                if let Some(path) = response.dnd_release_payload::<PathBuf>() {
+                    self.place_on_hit(path.as_ref().clone(), slot, hit);
+                } else if response.clicked() {
                     self.chosen_hit = Some(hit);
                 }
             }
@@ -900,6 +925,7 @@ impl LoaderApp {
             self.note = Note::Problem("Choose a pack output first.".into());
             return;
         };
+        self.mixer.stop();
         match self.pack.slot_pcm(slot) {
             Ok(Some(pcm)) => self.player.listen(pcm, kit::RATE, device),
             Ok(None) => self.note = Note::Problem("That pad is empty.".into()),
@@ -923,14 +949,67 @@ impl LoaderApp {
             self.note = Note::Problem("Choose a slot first.".into());
             return;
         };
+        match self.pack.slot_pcm(slot) {
+            Ok(Some(pcm)) => self.hear(pcm),
+            Ok(None) => self.note = Note::Problem("That slot is empty.".into()),
+            Err(err) => self.note = Note::Problem(err),
+        }
+    }
+
+    fn play_melodic(&mut self, slot: usize) {
+        if let Some(clip) = self.pack.melodic(slot) {
+            self.hear(clip.pcm.clone());
+        }
+    }
+
+    fn hear(&mut self, pcm: Vec<f32>) {
         let Some(device) = self.config.device.clone() else {
             self.note = Note::Problem("Choose an output device first.".into());
             return;
         };
-        match self.pack.slot_pcm(slot) {
-            Ok(Some(pcm)) => self.player.listen(pcm, kit::RATE, device),
-            Ok(None) => self.note = Note::Problem("That slot is empty.".into()),
-            Err(err) => self.note = Note::Problem(err),
+        if let Err(err) = self.mixer.audition(&device, pcm) {
+            self.note = Note::Problem(err);
+        }
+    }
+
+    fn browse_keys(&mut self, ui: &mut egui::Ui) {
+        if !self.browser_keys || ui.ctx().text_edit_focused() || self.files.is_empty() {
+            return;
+        }
+        let down = ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+        });
+        let up = ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+        });
+        if down {
+            self.move_file(1);
+        } else if up {
+            self.move_file(-1);
+        }
+    }
+
+    fn move_file(&mut self, delta: i32) {
+        let Some(index) = self
+            .files
+            .iter()
+            .position(|file| self.selected.as_ref() == Some(&file.path))
+        else {
+            return;
+        };
+        let next = index as i32 + delta;
+        if next < 0 || next >= self.files.len() as i32 {
+            return;
+        }
+        let path = self.files[next as usize].path.clone();
+        self.selected = Some(path.clone());
+        if !self.file_preview {
+            return;
+        }
+        if matches!(self.classify(&path), Ok(scan::TransferKind::OnePad)) {
+            self.preview_file(path);
         }
     }
 
@@ -1203,22 +1282,27 @@ impl LoaderApp {
         if pitches == self.sounding {
             return;
         }
+        let previous = self.sounding.clone();
         self.sounding = pitches;
-        if self.sounding.is_empty() {
-            return;
+        for pitch in &previous {
+            if !self.sounding.contains(pitch) {
+                self.mixer.note_off(*pitch as u64);
+            }
         }
-        let sounding = self.sounding.clone();
-        self.play_chord(&sounding);
-    }
-
-    fn play_chord(&mut self, pitches: &[u8]) {
-        let Some(device) = self.config.device.clone() else {
-            self.note = Note::Problem("Choose an output device first.".into());
-            return;
-        };
-        let pcm = tone::preview_chord(&self.clips[self.design_slot].tone, pitches);
-        if !pcm.is_empty() {
-            self.player.listen(pcm, kit::RATE, device);
+        let tone = self.clips[self.design_slot].tone.clone();
+        for &pitch in &self.sounding {
+            if previous.contains(&pitch) {
+                continue;
+            }
+            let (pcm, damp) = tone::preview_ring(&tone, pitch);
+            let Some(device) = self.config.device.clone() else {
+                self.note = Note::Problem("Choose an output device first.".into());
+                return;
+            };
+            if let Err(err) = self.mixer.note_on(&device, pitch as u64, pcm, damp) {
+                self.note = Note::Problem(err);
+                return;
+            }
         }
     }
 
@@ -1236,7 +1320,7 @@ impl LoaderApp {
 
     fn start_backup(&mut self, path: PathBuf) {
         let (tx, rx) = mpsc::channel();
-        self.note = Note::Saved("Reading the backup.".into());
+        self.note = Note::Saved("This file is a full backup.".into());
         self.backup_rx = Some(rx);
         std::thread::spawn(move || {
             let _ = tx.send(backup::open_backup(&path));
@@ -1471,6 +1555,7 @@ impl LoaderApp {
         match tone::mix_bars(&self.clips, self.tempo, self.swing) {
             Ok(pcm) => {
                 self.note = Note::None;
+                self.mixer.stop();
                 self.player.listen_loop(pcm, kit::RATE, device);
             }
             Err(err) => self.note = Note::Problem(err.message()),
@@ -1688,6 +1773,7 @@ impl LoaderApp {
         }
 
         if pressed {
+            self.browser_keys = false;
             if let Some(pitch) = label_pitch(rect, pos, rows) {
                 self.preview_pitch(pitch);
                 return;

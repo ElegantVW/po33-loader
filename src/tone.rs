@@ -847,34 +847,24 @@ fn finish_for(tone: &Tone, mono: &[f32], fade: bool) -> Vec<f32> {
     finish(mono, chorus, tape, tremolo, rate, fade)
 }
 
-pub fn preview_chord(tone: &Tone, pitches: &[u8]) -> Vec<f32> {
-    let mut mix: Option<Vec<f32>> = None;
-    for &pitch in pitches {
-        let pcm = preview(tone, pitch);
-        match &mut mix {
-            None => mix = Some(pcm),
-            Some(buf) => {
-                for (sample, add) in buf.iter_mut().zip(&pcm) {
-                    *sample += *add;
-                }
-            }
-        }
-    }
-    let Some(mut buf) = mix else {
-        return Vec::new();
+/// A ringing preview and the damper length in frames. A new note does not replace this buffer.
+pub fn preview_ring(tone: &Tone, pitch: u8) -> (Vec<f32>, u32) {
+    let seconds = if tone.preset.is_rhodes() {
+        4.0
+    } else {
+        PREVIEW_SECONDS
     };
-    let peak = buf.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
-    if peak > 0.9 {
-        let scale = 0.9 / peak;
-        for sample in &mut buf {
-            *sample *= scale;
-        }
-    }
-    buf
+    let damp_ms = if tone.preset.is_rhodes() { 150 } else { 80 };
+    let pcm = render_preview(tone, pitch, seconds);
+    (pcm, RATE * damp_ms / 1000)
 }
 
 pub fn preview(tone: &Tone, pitch: u8) -> Vec<f32> {
-    let frames = (f64::from(RATE) * PREVIEW_SECONDS).round() as usize;
+    render_preview(tone, pitch, PREVIEW_SECONDS)
+}
+
+fn render_preview(tone: &Tone, pitch: u8, seconds: f64) -> Vec<f32> {
+    let frames = (f64::from(RATE) * seconds).round() as usize;
     let mut mono = vec![0.0; frames];
     let pitch = if tone.preset.is_drums() {
         if pitch < 8 { pitch } else { pitch % 8 }

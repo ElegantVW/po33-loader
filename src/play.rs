@@ -781,6 +781,349 @@ pub fn resample_interleaved(
     Ok(output.take_data())
 }
 
+const MIX_VOICES: usize = 8;
+
+struct Voice {
+    id: u64,
+    pcm: Vec<f32>,
+    pos: usize,
+    damp_left: u32,
+    damp_len: u32,
+    released_at: Option<u64>,
+    age: u64,
+}
+
+struct MixState {
+    voices: Vec<Voice>,
+    audition: Option<(Vec<f32>, usize)>,
+    tick: u64,
+}
+
+impl MixState {
+    fn new() -> Self {
+        Self {
+            voices: Vec::new(),
+            audition: None,
+            tick: 0,
+        }
+    }
+
+    fn note_on(&mut self, id: u64, pcm: Vec<f32>, damp_frames: u32) {
+        self.voices.retain(|voice| voice.id != id);
+        if self.voices.len() >= MIX_VOICES {
+            let steal = self
+                .voices
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, voice)| (voice.released_at.unwrap_or(u64::MAX), voice.age))
+                .map(|(index, _)| index);
+            if let Some(index) = steal {
+                self.voices.remove(index);
+            }
+        }
+        self.tick += 1;
+        self.voices.push(Voice {
+            id,
+            pcm,
+            pos: 0,
+            damp_left: 0,
+            damp_len: damp_frames.max(1),
+            released_at: None,
+            age: self.tick,
+        });
+    }
+
+    fn note_off(&mut self, id: u64) {
+        self.tick += 1;
+        let at = self.tick;
+        for voice in &mut self.voices {
+            if voice.id == id && voice.released_at.is_none() {
+                voice.released_at = Some(at);
+                voice.damp_left = voice.damp_len;
+            }
+        }
+    }
+
+    fn audition(&mut self, pcm: Vec<f32>) {
+        self.audition = Some((pcm, 0));
+    }
+
+    fn stop(&mut self) {
+        self.voices.clear();
+        self.audition = None;
+    }
+
+    /// One stereo frame. A released voice fades across its damper. It is not cut.
+    fn next_frame(&mut self) -> (f32, f32) {
+        let mut left = 0.0;
+        let mut right = 0.0;
+        let mut index = 0;
+        while index < self.voices.len() {
+            let ended = {
+                let voice = &mut self.voices[index];
+                voice.pos + 1 >= voice.pcm.len()
+                    || (voice.released_at.is_some() && voice.damp_left == 0)
+            };
+            if ended {
+                self.voices.remove(index);
+                continue;
+            }
+            let gain = if self.voices[index].released_at.is_some() {
+                let gain = self.voices[index].damp_left as f32 / self.voices[index].damp_len as f32;
+                self.voices[index].damp_left -= 1;
+                gain
+            } else {
+                1.0
+            };
+            let pos = self.voices[index].pos;
+            left += self.voices[index].pcm[pos] * gain;
+            right += self.voices[index].pcm[pos + 1] * gain;
+            self.voices[index].pos += 2;
+            index += 1;
+        }
+        let audition_done = self
+            .audition
+            .as_ref()
+            .is_some_and(|(pcm, pos)| pos + 1 >= pcm.len());
+        if audition_done {
+            self.audition = None;
+        } else if let Some((pcm, pos)) = &mut self.audition {
+            left += pcm[*pos];
+            right += pcm[*pos + 1];
+            *pos += 2;
+        }
+        let peak = left.abs().max(right.abs());
+        if peak > 0.9 {
+            let scale = 0.9 / peak;
+            left *= scale;
+            right *= scale;
+        }
+        (left, right)
+    }
+}
+
+enum MixCmd {
+    Note { id: u64, pcm: Vec<f32>, damp_frames: u32 },
+    Release { id: u64 },
+    Audition(Vec<f32>),
+    Stop,
+}
+
+pub struct Mixer {
+    tx: Option<std::sync::mpsc::Sender<MixCmd>>,
+    device: Option<String>,
+    rate: u32,
+    stream: Option<cpal::Stream>,
+}
+
+impl Mixer {
+    pub fn new() -> Self {
+        Self {
+            tx: None,
+            device: None,
+            rate: 44_100,
+            stream: None,
+        }
+    }
+
+    pub fn note_on(
+        &mut self,
+        device: &str,
+        id: u64,
+        pcm: Vec<f32>,
+        damp_frames: u32,
+    ) -> Result<(), String> {
+        if pcm.len() < 2 {
+            return Ok(());
+        }
+        self.ensure(device)?;
+        let pcm = self.fit(pcm)?;
+        let damp_frames = ((damp_frames as u64 * self.rate as u64) / 44_100).max(1) as u32;
+        self.send(MixCmd::Note {
+            id,
+            pcm,
+            damp_frames,
+        })
+    }
+
+    pub fn note_off(&mut self, id: u64) {
+        let _ = self.send(MixCmd::Release { id });
+    }
+
+    pub fn audition(&mut self, device: &str, pcm: Vec<f32>) -> Result<(), String> {
+        if pcm.len() < 2 {
+            return Ok(());
+        }
+        self.ensure(device)?;
+        let pcm = self.fit(pcm)?;
+        self.send(MixCmd::Audition(pcm))
+    }
+
+    pub fn stop(&mut self) {
+        let _ = self.send(MixCmd::Stop);
+        self.stream = None;
+        self.tx = None;
+        self.device = None;
+    }
+
+    fn fit(&self, pcm: Vec<f32>) -> Result<Vec<f32>, String> {
+        if self.rate == 44_100 {
+            Ok(pcm)
+        } else {
+            resample_interleaved(&pcm, 2, 44_100, self.rate)
+        }
+    }
+
+    fn send(&self, cmd: MixCmd) -> Result<(), String> {
+        let Some(tx) = &self.tx else {
+            return Err("Choose an output device first.".into());
+        };
+        tx.send(cmd)
+            .map_err(|_| "The listen output is not open.".to_string())
+    }
+
+    fn ensure(&mut self, device_name: &str) -> Result<(), String> {
+        if self.tx.is_some() && self.device.as_deref() == Some(device_name) {
+            return Ok(());
+        }
+        self.stream = None;
+        self.tx = None;
+        let (stream, rate, tx) = open_mixer(device_name)?;
+        self.stream = Some(stream);
+        self.rate = rate;
+        self.tx = Some(tx);
+        self.device = Some(device_name.to_string());
+        Ok(())
+    }
+}
+
+fn open_mixer(
+    device_name: &str,
+) -> Result<(cpal::Stream, u32, std::sync::mpsc::Sender<MixCmd>), String> {
+    let host = cpal::default_host();
+    let device = host
+        .output_devices()
+        .map_err(|err| format!("Could not list output devices: {err}"))?
+        .find(|device| output_name(device).as_deref() == Some(device_name))
+        .ok_or_else(|| format!("Output device \"{device_name}\" is not available."))?;
+    let (config, sample_format) = stereo_config(&device, 44_100)?;
+    let rate = config.sample_rate;
+    let channels = config.channels as usize;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+    let stream = match sample_format {
+        SampleFormat::F32 => mix_stream::<f32>(&device, config, channels, rx)?,
+        SampleFormat::I16 => mix_stream::<i16>(&device, config, channels, rx)?,
+        SampleFormat::U16 => mix_stream::<u16>(&device, config, channels, rx)?,
+        other => {
+            return Err(format!(
+                "This output uses {other:?}, which the loader does not play."
+            ));
+        }
+    };
+    stream
+        .play()
+        .map_err(|err| format!("Could not start playback: {err}"))?;
+    Ok((stream, rate, tx))
+}
+
+fn mix_stream<T>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    channels: usize,
+    rx: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<MixCmd>>>,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample + FromSample<f32>,
+{
+    let mut state = MixState::new();
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _| {
+                if let Ok(rx) = rx.try_lock() {
+                    while let Ok(cmd) = rx.try_recv() {
+                        match cmd {
+                            MixCmd::Note {
+                                id,
+                                pcm,
+                                damp_frames,
+                            } => state.note_on(id, pcm, damp_frames),
+                            MixCmd::Release { id } => state.note_off(id),
+                            MixCmd::Audition(pcm) => state.audition(pcm),
+                            MixCmd::Stop => state.stop(),
+                        }
+                    }
+                }
+                for frame in data.chunks_mut(channels.max(1)) {
+                    let (left, right) = state.next_frame();
+                    write_frame(frame, left, right);
+                }
+            },
+            move |_| {},
+            None,
+        )
+        .map_err(|err| format!("Could not open the output: {err}"))
+}
+
+#[cfg(test)]
+fn tone(value: f32, frames: usize) -> Vec<f32> {
+    vec![value; frames * 2]
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_note_does_not_restart_the_first() {
+        let mut mix = MixState::new();
+        mix.note_on(1, tone(0.4, 8), 4);
+        let (left, _) = mix.next_frame();
+        assert!((left - 0.4).abs() < 0.001);
+        mix.note_on(2, tone(0.4, 8), 4);
+        let (left, _) = mix.next_frame();
+        assert!(left > 0.7, "both notes sound, got {left}");
+        assert_eq!(mix.voices[0].pos, 4);
+    }
+
+    #[test]
+    fn releasing_a_key_damps_instead_of_cutting() {
+        let mut mix = MixState::new();
+        mix.note_on(1, tone(0.5, 8), 4);
+        mix.note_off(1);
+        let (left, _) = mix.next_frame();
+        assert!((left - 0.5).abs() < 0.001, "the first damp frame is still the note, got {left}");
+        let (later, _) = mix.next_frame();
+        assert!(later < left && later > 0.0, "the damper fades, got {later}");
+    }
+
+    #[test]
+    fn a_ninth_note_replaces_the_oldest_released_voice() {
+        let mut mix = MixState::new();
+        for id in 1..=8 {
+            mix.note_on(id, tone(0.1, 4), 2);
+        }
+        mix.note_off(1);
+        mix.note_off(2);
+        mix.note_on(9, tone(0.1, 4), 2);
+        assert!(mix.voices.iter().all(|voice| voice.id != 1));
+        assert!(mix.voices.iter().any(|voice| voice.id == 2));
+        assert!(mix.voices.iter().any(|voice| voice.id == 9));
+        assert_eq!(mix.voices.len(), 8);
+    }
+
+    #[test]
+    fn an_audition_does_not_drop_a_ringing_note() {
+        let mut mix = MixState::new();
+        mix.note_on(1, tone(0.4, 4), 2);
+        mix.audition(tone(0.2, 4));
+        let (left, _) = mix.next_frame();
+        assert!(left > 0.5);
+        assert_eq!(mix.voices.len(), 1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
