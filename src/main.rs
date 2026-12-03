@@ -590,12 +590,26 @@ impl LoaderApp {
                 let mut chosen = None;
                 for file in &self.files {
                     let on = self.selected.as_ref() == Some(&file.path);
-                    let id = ui.make_persistent_id(("file-drag", &file.path));
-                    let row = ui.dnd_drag_source(id, file.path.clone(), |ui| {
-                        ui.selectable_label(on, &file.label)
-                    });
-                    if row.inner.clicked() {
+                    let response = ui.add(
+                        egui::Button::selectable(on, &file.label)
+                            .sense(egui::Sense::click_and_drag())
+                            .truncate(),
+                    );
+                    response.dnd_set_drag_payload(file.path.clone());
+                    if response.clicked() {
                         chosen = Some(file.path.clone());
+                    }
+                    if response.dragged() {
+                        if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                            let id = ui.make_persistent_id(("file-ghost", &file.path));
+                            egui::Area::new(id)
+                                .order(egui::Order::Tooltip)
+                                .fixed_pos(pos)
+                                .interactable(false)
+                                .show(ui.ctx(), |ui| {
+                                    ui.label(&file.label);
+                                });
+                        }
                     }
                 }
                 if let Some(path) = chosen {
