@@ -574,7 +574,7 @@ impl LoaderApp {
             }
         });
         // Header, the file buttons, and the routing block stay inside the column. The list takes what is left.
-        let footer_h = 248.0;
+        let footer_h = 276.0;
         let list_h = (column_h - footer_h - 8.0).max(36.0);
         egui::ScrollArea::vertical()
             .id_salt("pack-files")
@@ -639,7 +639,7 @@ impl LoaderApp {
                 }
             });
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let can_preview = self.selected.clone().is_some_and(|path| {
                 matches!(self.classify(&path), Ok(scan::TransferKind::OnePad))
             }) && self.config.device.is_some()
@@ -663,6 +663,14 @@ impl LoaderApp {
                 if let Some(slot) = self.selected_slot {
                     self.clear_pad(slot);
                 }
+            }
+            if ui
+                .add_enabled(!self.pack.is_empty(), egui::Button::new("Clear all"))
+                .clicked()
+            {
+                self.pack = kit::Pack::new();
+                self.chosen_hit = None;
+                self.note = Note::Saved("The pads are clear.".into());
             }
         });
         self.browser_footer(ui, snap);
@@ -916,7 +924,15 @@ impl LoaderApp {
                     if let Some(path) = response.dnd_release_payload::<PathBuf>() {
                         self.place_on_hit(path.as_ref().clone(), slot, hit);
                     } else if response.clicked() {
+                        let pcm = self
+                            .pack
+                            .drum(drum)
+                            .and_then(|kit| kit.get(hit))
+                            .map(|clip| clip.pcm.clone());
                         self.chosen_hit = Some(hit);
+                        if let Some(pcm) = pcm {
+                            self.hear(pcm);
+                        }
                     }
                 }
                 if ui
@@ -2287,6 +2303,31 @@ fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.active.bg_fill = MARK;
     visuals.widgets.active.fg_stroke.color = GROUND;
     ctx.set_visuals(visuals);
+}
+
+#[cfg(test)]
+mod os_tests {
+    use super::*;
+
+    #[test]
+    fn config_follows_the_operating_system() {
+        let path = config_path().expect("a config directory");
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("config.json")
+        );
+        let text = path.to_string_lossy().replace('\\', "/");
+        assert!(text.contains("po33-loader"), "{text}");
+        match std::env::consts::OS {
+            "windows" => assert!(text.contains("ElegantVW"), "{text}"),
+            "macos" => assert!(text.contains("Application Support"), "{text}"),
+            "linux" => assert!(
+                text.contains("/.config/") || std::env::var_os("XDG_CONFIG_HOME").is_some(),
+                "{text}"
+            ),
+            other => panic!("Knock has no config layout for {other}"),
+        }
+    }
 }
 
 fn config_path() -> Option<PathBuf> {

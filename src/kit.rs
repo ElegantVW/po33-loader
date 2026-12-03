@@ -745,6 +745,21 @@ mod tests {
         assert!(pack_dir_name("..").is_err());
     }
 
+    #[test]
+    fn a_hit_keeps_its_sound_and_a_fresh_pack_is_empty() {
+        let mut pack = Pack::new();
+        pack.try_place_melodic(2, marked("piano", 0.2, 80)).unwrap();
+        pack.try_place_hit(1, 15, marked("hat", 0.8, 20)).unwrap();
+        let hit = pack.drum(1).unwrap().get(15).unwrap();
+        assert!((hit.pcm[0] - 0.8).abs() < 0.0001);
+        assert_eq!(hit.pcm.len() / 2, 20);
+        assert!(pack.melodic(2).is_some());
+        let cleared = Pack::new();
+        assert!(cleared.is_empty());
+        assert!(cleared.drum(1).unwrap().get(15).is_none());
+        assert!(cleared.melodic(2).is_none());
+    }
+
     fn write_wav(path: &Path, rate: u32, channels: u16, samples: &[i32]) {
         let data_bytes = samples.len() * 2;
         let block = channels as u32 * 2;

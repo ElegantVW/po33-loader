@@ -15,7 +15,7 @@ The window is the same sixteen squares as the PO-33:
  1   2   3   4
 ```
 
-Click a pad. **Put a sound here** puts a file on it. You can also drop a file onto a pad. **Clear pad** drops that pad and leaves the others. **Listen** plays the pad on the speakers. **Draw** opens the roll for that pad under the grid. Space plays every drawn clip together. The pattern stays in the app. The PO-33 receives audio.
+Click a melodic pad that has a sound and it plays. Click a hit and that hit plays. Drop a file from the list onto a pad, or onto a hit. **Put on pad** uses the selected file. **Clear pad** drops that pad. **Clear all** drops every pad and leaves the drawn clips. **Listen** plays the pad on the speakers. **Draw** opens the roll for that pad under the grid. Space plays every drawn clip together. The pattern stays in the app. The PO-33 receives audio.
 
 The bar is the whole unit: 40 seconds, shared by every pad. A sound that would pass 40 seconds is refused, and the other pads stay as they were.
 
@@ -48,9 +48,11 @@ Rust 1.87 or newer.
 cargo build --release
 ```
 
-The binary is `target/release/knock` (`knock.exe` on Windows). On Windows, a desktop shortcut can point at that exe. Linux and macOS run the same binary. Grove launches it with `knock` when the kit is installed. The command is not a menagerie app.
+On Linux or macOS, `./build.sh install` copies the binary to `~/.local/lib/faeos/knock`. Grove's `knock` launcher finds it there, or at `~/po33-loader/target/release/knock`. Windows runs `target/release/knock.exe`. A desktop shortcut can point at that file.
 
-The last folder, the listen device, and the pack output are remembered in the user config directory.
+`cargo test` is the same on Windows, Linux, and macOS. GitHub Actions runs it on all three. The config file follows the operating system: Roaming on Windows, the XDG config directory on Linux, Application Support on macOS. See `docs/AUDIT.md`.
+
+The last folder, the listen device, and the pack output are remembered in that config file.
 
 ## Packs
 
