@@ -69,7 +69,6 @@ struct LoaderApp {
     latched: Vec<u8>,
     pointer_pitch: Option<u8>,
     sounding: Vec<u8>,
-    chord_live: bool,
     backup_rx: Option<Receiver<Result<backup::Opened, String>>>,
 }
 
@@ -148,7 +147,6 @@ impl LoaderApp {
             latched: Vec::new(),
             pointer_pitch: None,
             sounding: Vec::new(),
-            chord_live: false,
             backup_rx: None,
             config,
         };
@@ -1173,7 +1171,6 @@ impl LoaderApp {
         }
         if !self.keys_on || ui.ctx().text_edit_focused() {
             self.sounding.clear();
-            self.chord_live = false;
             return;
         }
         let mut pitches = Vec::new();
@@ -1206,16 +1203,10 @@ impl LoaderApp {
         if pitches == self.sounding {
             return;
         }
-        let previous = self.sounding.clone();
         self.sounding = pitches;
         if self.sounding.is_empty() {
-            if self.chord_live && self.tool == Tool::Draw {
-                self.write_chord(&previous);
-            }
-            self.chord_live = false;
             return;
         }
-        self.chord_live = true;
         let sounding = self.sounding.clone();
         self.play_chord(&sounding);
     }
@@ -1228,29 +1219,6 @@ impl LoaderApp {
         let pcm = tone::preview_chord(&self.clips[self.design_slot].tone, pitches);
         if !pcm.is_empty() {
             self.player.listen(pcm, kit::RATE, device);
-        }
-    }
-
-    fn write_chord(&mut self, pitches: &[u8]) {
-        let slot = self.design_slot;
-        if self.clips[slot].tone.preset.is_drums() {
-            self.note = Note::Problem("A drum clip uses the eight pads.".into());
-            return;
-        }
-        let Some(step) = self.clips[slot].roll.first_empty_step() else {
-            self.note = Note::Problem("The clip has no empty step.".into());
-            return;
-        };
-        let before = self.clips[slot].roll.clone();
-        match self.clips[slot].roll.place_chord(pitches, step, self.grid.max(1)) {
-            Ok(()) => {
-                self.history.push(slot, before);
-                self.note = Note::None;
-            }
-            Err(tone::RollError::TooManyAtOnce) => {
-                self.note = Note::Problem("A clip has eight voices.".into());
-            }
-            Err(err) => self.note = Note::Problem(err.message()),
         }
     }
 
