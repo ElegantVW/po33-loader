@@ -73,6 +73,7 @@ struct LoaderApp {
     backup_rx: Option<Receiver<Result<backup::Opened, String>>>,
     browser_keys: bool,
     file_preview: bool,
+    follow_file: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,6 +155,7 @@ impl LoaderApp {
             backup_rx: None,
             browser_keys: false,
             file_preview: true,
+            follow_file: false,
             config,
         };
         app.reload_folder();
@@ -596,6 +598,10 @@ impl LoaderApp {
                             .truncate(),
                     );
                     response.dnd_set_drag_payload(file.path.clone());
+                    if on && self.follow_file {
+                        response.scroll_to_me(None);
+                        self.follow_file = false;
+                    }
                     if response.clicked() {
                         chosen = Some(file.path.clone());
                     }
@@ -1019,6 +1025,7 @@ impl LoaderApp {
         }
         let path = self.files[next as usize].path.clone();
         self.selected = Some(path.clone());
+        self.follow_file = true;
         if !self.file_preview {
             return;
         }
