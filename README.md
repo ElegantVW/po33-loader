@@ -2,7 +2,7 @@
 
 Sixteen pads for a [Teenage Engineering PO-33 K.O!](https://teenage.engineering/guides/po-33/en). A short sound goes on one pad. A long transfer is the whole machine.
 
-The PO-33 does not read files over USB. A pack leaves the computer through a stereo cable. Knock plays that audio. It does not download packs, and it does not ship anyone else's sounds. It is an instrument in Grove, not a mind, so it is not in the menagerie.
+The PO-33 does not read files over USB. A pack leaves the computer through a stereo cable. Knock plays that audio. It does not download packs, and it does not ship anyone else's sounds.
 
 ## The pads
 

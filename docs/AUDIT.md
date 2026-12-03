@@ -1,6 +1,6 @@
 # Knock audit
 
-Checked 2026-12-03 against `main`. Knock is a Grove instrument. It is not in the menagerie.
+Checked 2026-12-03 against `main`.
 
 ## What holds
 
@@ -13,7 +13,7 @@ Checked 2026-12-03 against `main`. Knock is a Grove instrument. It is not in the
 - Paths in the scanner are stored with `/`. Pack folder names reject `\` and `/` and the other characters Windows forbids, so a pack saved on one system can be opened on another.
 - The audio path is cpal: WASAPI on Windows, Core Audio on macOS, ALSA on Linux. No Windows-only crate. The vendored decoder is C99 (`cc`).
 - Transfer audio opens the pack-output device only. Listen, a pad click, a hit click, and Space open the listen device. **Send** on one pad uses the pack output. A whole-machine send still asks, and still requires **Headphones are unplugged**. That send does not clear the pads in memory.
-- The app does not open the network, does not change the system volume, and does not write packs, the config, or a contact address into git.
+- Nothing in the program sets the system volume. Packs, the config, and any contact address stay out of git.
 - libpo is vendored and used to decode a backup onto the pads. Knock does not build a new modem file. It plays a file you already have, or audio it rendered for one pad.
 
 ## What the tests do not cover
