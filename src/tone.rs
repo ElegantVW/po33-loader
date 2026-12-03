@@ -156,6 +156,48 @@ impl Roll {
         }
     }
 
+    /// The first sixteenth with no note sounding. A chord lands there.
+    pub fn first_empty_step(&self) -> Option<u8> {
+        (0..STEPS).find(|step| {
+            !self.notes.iter().any(|note| {
+                note.start <= *step && *step < note.start.saturating_add(note.length)
+            })
+        })
+    }
+
+    /// Writes every pitch at one step, or leaves the roll unchanged.
+    pub fn place_chord(&mut self, pitches: &[u8], step: u8, length: u8) -> Result<(), RollError> {
+        if pitches.is_empty() {
+            return Err(RollError::Empty);
+        }
+        if pitches.len() > MAX_VOICES {
+            return Err(RollError::TooManyAtOnce);
+        }
+        if step >= STEPS {
+            return Err(RollError::OutOfRange);
+        }
+        let length = length.max(1).min(STEPS - step);
+        let mut next = self.notes.clone();
+        for &pitch in pitches {
+            if !on_grid(pitch, step) {
+                return Err(RollError::OutOfRange);
+            }
+            next.push(Note {
+                pitch,
+                start: step,
+                length,
+            });
+        }
+        if next.len() > MAX_NOTES {
+            return Err(RollError::TooManyNotes);
+        }
+        if same_pitch_overlap(&next) || simultaneous(&next) > MAX_VOICES {
+            return Err(RollError::TooManyAtOnce);
+        }
+        self.notes = next;
+        Ok(())
+    }
+
     pub fn stamp_minor7(&mut self, root: u8) -> Result<(), RollError> {
         self.stamp(root, &[0, 3, 7, 10])
     }
@@ -845,6 +887,32 @@ fn finish_for(tone: &Tone, mono: &[f32], fade: bool) -> Vec<f32> {
         Preset::Drums => (0.0, 0.18, 0.0, 1.0),
     };
     finish(mono, chorus, tape, tremolo, rate, fade)
+}
+
+pub fn preview_chord(tone: &Tone, pitches: &[u8]) -> Vec<f32> {
+    let mut mix: Option<Vec<f32>> = None;
+    for &pitch in pitches {
+        let pcm = preview(tone, pitch);
+        match &mut mix {
+            None => mix = Some(pcm),
+            Some(buf) => {
+                for (sample, add) in buf.iter_mut().zip(&pcm) {
+                    *sample += *add;
+                }
+            }
+        }
+    }
+    let Some(mut buf) = mix else {
+        return Vec::new();
+    };
+    let peak = buf.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+    if peak > 0.9 {
+        let scale = 0.9 / peak;
+        for sample in &mut buf {
+            *sample *= scale;
+        }
+    }
+    buf
 }
 
 pub fn preview(tone: &Tone, pitch: u8) -> Vec<f32> {
@@ -1600,6 +1668,20 @@ mod tests {
         let pad_mean = mean_abs(&pad, frames);
         let acid_mean = mean_abs(&acid, frames);
         assert!(pad_mean < acid_mean, "pad {pad_mean} acid {acid_mean}");
+    }
+
+    #[test]
+    fn a_chord_lands_on_the_first_empty_step_or_not_at_all() {
+        let mut roll = Roll::new();
+        roll.place_chord(&[48, 51, 55], 0, 1).unwrap();
+        assert_eq!(roll.notes().len(), 3);
+        assert_eq!(roll.first_empty_step(), Some(1));
+        let before = roll.clone();
+        assert!(matches!(
+            roll.place_chord(&[60, 61, 62, 63, 64, 65, 66, 67, 68], 1, 1),
+            Err(RollError::TooManyAtOnce)
+        ));
+        assert_eq!(roll, before);
     }
 
     #[test]

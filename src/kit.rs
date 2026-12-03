@@ -190,6 +190,38 @@ impl Pack {
         }
     }
 
+    pub fn take_melodic(&mut self, index: usize) -> Option<Clip> {
+        self.melodic.get_mut(index)?.take()
+    }
+
+    pub fn take_hit(&mut self, drum: usize, hit: usize) -> Option<Clip> {
+        self.drums.get_mut(drum)?.pads.get_mut(hit)?.take()
+    }
+
+    pub fn first_empty_hit(&self, drum: usize) -> Option<usize> {
+        self.drums
+            .get(drum)?
+            .pads
+            .iter()
+            .position(|pad| pad.is_none())
+    }
+
+    pub fn hit_count_of(&self, drum: usize) -> usize {
+        self.drums.get(drum).map(Kit::hit_count).unwrap_or(0)
+    }
+
+    pub fn swap_melodic(&mut self, a: usize, b: usize) {
+        if a < MELODIC_SLOTS && b < MELODIC_SLOTS && a != b {
+            self.melodic.swap(a, b);
+        }
+    }
+
+    pub fn swap_drum(&mut self, a: usize, b: usize) {
+        if a < DRUM_SLOTS && b < DRUM_SLOTS && a != b {
+            self.drums.swap(a, b);
+        }
+    }
+
     pub fn clear_hit(&mut self, drum: usize, hit: usize) {
         if let Some(kit) = self.drums.get_mut(drum) {
             if let Some(pad) = kit.pads.get_mut(hit) {

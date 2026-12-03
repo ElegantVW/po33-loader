@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
 mod kit;
 mod play;
 mod scan;
 mod tone;
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use eframe::egui;
@@ -62,6 +64,13 @@ struct LoaderApp {
     length_cache: Option<(PathBuf, f64)>,
     pad_rects: [egui::Rect; 16],
     chosen_hit: Option<usize>,
+    keys_on: bool,
+    piano_on: bool,
+    latched: Vec<u8>,
+    pointer_pitch: Option<u8>,
+    sounding: Vec<u8>,
+    chord_live: bool,
+    backup_rx: Option<Receiver<Result<backup::Opened, String>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,6 +107,7 @@ enum Prompt {
     None,
     Wipe,
     Overwrite(PathBuf),
+    ReplaceBackup(PathBuf),
 }
 
 impl LoaderApp {
@@ -133,6 +143,13 @@ impl LoaderApp {
             length_cache: None,
             pad_rects: [egui::Rect::NOTHING; 16],
             chosen_hit: None,
+            keys_on: false,
+            piano_on: false,
+            latched: Vec::new(),
+            pointer_pitch: None,
+            sounding: Vec::new(),
+            chord_live: false,
+            backup_rx: None,
             config,
         };
         app.reload_folder();
@@ -219,9 +236,10 @@ impl LoaderApp {
 impl eframe::App for LoaderApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.player.snapshot();
-        if snap.is_busy() {
+        if snap.is_busy() || self.backup_rx.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
+        self.poll_backup();
 
         self.design_keys(ui);
         self.play_computer_keys(ui);
@@ -229,6 +247,7 @@ impl eframe::App for LoaderApp {
         egui::CentralPanel::default().show(ui, |ui| {
             self.face(ui, &snap);
         });
+        self.sync_chord(ui);
 
         self.prompts(ui.ctx(), &snap);
     }
@@ -238,6 +257,9 @@ impl LoaderApp {
     fn face(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         self.take_drops(ui);
         self.control_bar(ui, snap);
+        if self.piano_on {
+            self.piano_row(ui);
+        }
         self.note_line(ui);
 
         let width = ui.available_width();
@@ -363,6 +385,8 @@ impl LoaderApp {
             if !status.is_empty() {
                 ui.label(status);
             }
+            ui.toggle_value(&mut self.keys_on, "Keys");
+            ui.toggle_value(&mut self.piano_on, "Piano");
             let spare = ui.available_width() - 64.0;
             if spare > 0.0 {
                 ui.add_space(spare);
@@ -480,10 +504,17 @@ impl LoaderApp {
         if self.selected_slot == Some(slot) {
             button = button.stroke(egui::Stroke::new(2.0, MARK));
         }
-        let response = ui.add(button);
+        let response = ui.add(button.sense(egui::Sense::click_and_drag()));
         self.pad_rects[slot] = response.rect;
         if response.clicked() {
             self.select_pad(slot);
+        }
+        if response.drag_stopped() {
+            if let Some(pos) = ui.input(|input| input.pointer.interact_pos()) {
+                if !response.rect.contains(pos) {
+                    self.drop_pad(slot, pos);
+                }
+            }
         }
     }
 
@@ -542,11 +573,18 @@ impl LoaderApp {
                 } else if self.files.is_empty() {
                     ui.label("No audio files in that folder.");
                 }
+                let mut chosen = None;
                 for file in &self.files {
                     let on = self.selected.as_ref() == Some(&file.path);
                     if ui.selectable_label(on, &file.label).clicked() {
-                        self.selected = Some(file.path.clone());
-                        self.note = Note::None;
+                        chosen = Some(file.path.clone());
+                    }
+                }
+                if let Some(path) = chosen {
+                    self.selected = Some(path.clone());
+                    self.note = Note::None;
+                    if matches!(self.classify(&path), Ok(scan::TransferKind::WholeMachine)) {
+                        self.open_backup(path);
                     }
                 }
             });
@@ -1059,6 +1097,7 @@ impl LoaderApp {
             ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space));
         let draw = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::B));
         let select = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::V));
+        let keys = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::M));
         if redo {
             self.redo_edit();
         } else if undo {
@@ -1079,12 +1118,69 @@ impl LoaderApp {
         if select {
             self.tool = Tool::Select;
         }
+        if keys {
+            self.keys_on = !self.keys_on;
+        }
     }
 
     fn play_computer_keys(&mut self, ui: &mut egui::Ui) {
         if ui.ctx().text_edit_focused() {
             return;
         }
+        let plain_octave = ui.input(|input| {
+            !input.modifiers.command && !input.modifiers.ctrl && !input.modifiers.shift
+        });
+        if plain_octave && ui.input(|input| input.key_pressed(egui::Key::Z)) {
+            self.shift_octave(-1);
+        }
+        if plain_octave && ui.input(|input| input.key_pressed(egui::Key::X)) {
+            self.shift_octave(1);
+        }
+    }
+
+    fn piano_row(&mut self, ui: &mut egui::Ui) {
+        let mut held = None;
+        let shift = ui.input(|input| input.modifiers.shift);
+        let down = ui.input(|input| input.pointer.primary_down());
+        ui.horizontal(|ui| {
+            for semis in 0..12u8 {
+                let pitch = self.key_root + semis;
+                let black = matches!(semis, 1 | 3 | 6 | 8 | 10);
+                let latched = self.latched.contains(&pitch);
+                let label = note_name(pitch);
+                let mut button = egui::Button::new(label).min_size(egui::vec2(if black { 28.0 } else { 36.0 }, 32.0));
+                if latched {
+                    button = button.fill(MARK);
+                }
+                let response = ui.add(button);
+                if response.clicked() && shift {
+                    if latched {
+                        self.latched.retain(|held| *held != pitch);
+                    } else {
+                        self.latched.push(pitch);
+                    }
+                } else if down && response.hovered() && !shift {
+                    held = Some(pitch);
+                }
+            }
+        });
+        self.pointer_pitch = held;
+    }
+
+    fn sync_chord(&mut self, ui: &mut egui::Ui) {
+        if !self.piano_on {
+            self.pointer_pitch = None;
+        }
+        if !self.keys_on || ui.ctx().text_edit_focused() {
+            self.sounding.clear();
+            self.chord_live = false;
+            return;
+        }
+        let mut pitches = Vec::new();
+        if let Some(pitch) = self.pointer_pitch {
+            pitches.push(pitch);
+        }
+        pitches.extend(self.latched.iter().copied());
         const KEYS: [(egui::Key, u8); 13] = [
             (egui::Key::A, 0),
             (egui::Key::W, 1),
@@ -1101,19 +1197,187 @@ impl LoaderApp {
             (egui::Key::K, 12),
         ];
         for (key, semis) in KEYS {
-            if ui.input(|input| input.key_pressed(key)) {
-                self.preview_pitch(self.key_root + semis);
+            if ui.input(|input| input.key_down(key)) {
+                pitches.push(self.key_root + semis);
             }
         }
-        let plain_octave = ui.input(|input| {
-            !input.modifiers.command && !input.modifiers.ctrl && !input.modifiers.shift
+        pitches.sort_unstable();
+        pitches.dedup();
+        if pitches == self.sounding {
+            return;
+        }
+        let previous = self.sounding.clone();
+        self.sounding = pitches;
+        if self.sounding.is_empty() {
+            if self.chord_live && self.tool == Tool::Draw {
+                self.write_chord(&previous);
+            }
+            self.chord_live = false;
+            return;
+        }
+        self.chord_live = true;
+        let sounding = self.sounding.clone();
+        self.play_chord(&sounding);
+    }
+
+    fn play_chord(&mut self, pitches: &[u8]) {
+        let Some(device) = self.config.device.clone() else {
+            self.note = Note::Problem("Choose an output device first.".into());
+            return;
+        };
+        let pcm = tone::preview_chord(&self.clips[self.design_slot].tone, pitches);
+        if !pcm.is_empty() {
+            self.player.listen(pcm, kit::RATE, device);
+        }
+    }
+
+    fn write_chord(&mut self, pitches: &[u8]) {
+        let slot = self.design_slot;
+        if self.clips[slot].tone.preset.is_drums() {
+            self.note = Note::Problem("A drum clip uses the eight pads.".into());
+            return;
+        }
+        let Some(step) = self.clips[slot].roll.first_empty_step() else {
+            self.note = Note::Problem("The clip has no empty step.".into());
+            return;
+        };
+        let before = self.clips[slot].roll.clone();
+        match self.clips[slot].roll.place_chord(pitches, step, self.grid.max(1)) {
+            Ok(()) => {
+                self.history.push(slot, before);
+                self.note = Note::None;
+            }
+            Err(tone::RollError::TooManyAtOnce) => {
+                self.note = Note::Problem("A clip has eight voices.".into());
+            }
+            Err(err) => self.note = Note::Problem(err.message()),
+        }
+    }
+
+    fn open_backup(&mut self, path: PathBuf) {
+        if self.backup_rx.is_some() {
+            self.note = Note::Saved("Reading the backup.".into());
+            return;
+        }
+        if self.pack.is_empty() {
+            self.start_backup(path);
+        } else {
+            self.prompt = Prompt::ReplaceBackup(path);
+        }
+    }
+
+    fn start_backup(&mut self, path: PathBuf) {
+        let (tx, rx) = mpsc::channel();
+        self.note = Note::Saved("Reading the backup.".into());
+        self.backup_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(backup::open_backup(&path));
         });
-        if plain_octave && ui.input(|input| input.key_pressed(egui::Key::Z)) {
-            self.shift_octave(-1);
+    }
+
+    fn poll_backup(&mut self) {
+        let Some(rx) = &self.backup_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.backup_rx = None;
+                match result {
+                    Ok(opened) => {
+                        self.pack = opened.pack;
+                        self.note = if opened.left_out > 0 {
+                            Note::Problem(format!(
+                                "{} slices did not fit in 40 seconds.",
+                                opened.left_out
+                            ))
+                        } else {
+                            Note::Saved("The backup is on the pads.".into())
+                        };
+                    }
+                    Err(err) => self.note = Note::Problem(err),
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.backup_rx = None;
+                self.note = Note::Problem("The backup could not be read.".into());
+            }
         }
-        if plain_octave && ui.input(|input| input.key_pressed(egui::Key::X)) {
-            self.shift_octave(1);
+    }
+
+    fn drop_pad(&mut self, source: usize, pos: egui::Pos2) {
+        if let Some(dest) = self.pad_at(pos) {
+            if dest != source {
+                self.move_pad(source, dest);
+            }
+        } else {
+            self.clear_pad(source);
         }
+    }
+
+    fn move_pad(&mut self, source: usize, dest: usize) {
+        if source < kit::MELODIC_SLOTS && dest < kit::MELODIC_SLOTS {
+            self.pack.swap_melodic(source, dest);
+            self.select_pad(dest);
+            return;
+        }
+        if source >= kit::MELODIC_SLOTS && dest >= kit::MELODIC_SLOTS {
+            self.pack.swap_drum(source - kit::MELODIC_SLOTS, dest - kit::MELODIC_SLOTS);
+            self.select_pad(dest);
+            return;
+        }
+        if source < kit::MELODIC_SLOTS {
+            let Some(clip) = self.pack.take_melodic(source) else {
+                return;
+            };
+            let drum = dest - kit::MELODIC_SLOTS;
+            let Some(hit) = self.pack.first_empty_hit(drum) else {
+                let _ = self.pack.try_place_melodic(source, clip);
+                self.note = Note::Problem("That drum slot is full.".into());
+                return;
+            };
+            if self.pack.frames() + clip.frames() + kit::GAP_FRAMES > kit::MEMORY_FRAMES {
+                let _ = self.pack.try_place_melodic(source, clip);
+                self.note = Note::Problem("Only the room left in the 40 seconds can take that sound.".into());
+                return;
+            }
+            if let Err(err) = self.pack.try_place_hit(drum, hit, clip) {
+                self.note = Note::Problem(err.message());
+            } else {
+                self.select_pad(dest);
+                self.note = Note::None;
+            }
+            return;
+        }
+        let drum = source - kit::MELODIC_SLOTS;
+        if self.pack.hit_count_of(drum) != 1 {
+            self.note = Note::Problem("That drum pad has more than one hit.".into());
+            return;
+        }
+        let Some(hit) = (0..kit::PADS).find(|hit| {
+            self.pack.drum(drum).and_then(|kit| kit.get(*hit)).is_some()
+        }) else {
+            return;
+        };
+        let Some(clip) = self.pack.take_hit(drum, hit) else {
+            return;
+        };
+        let previous = self.pack.take_melodic(dest);
+        if let Err(err) = self.pack.try_place_melodic(dest, clip) {
+            if let Some(previous) = previous {
+                let _ = self.pack.try_place_melodic(dest, previous);
+            }
+            self.note = Note::Problem(err.message());
+            return;
+        }
+        if let Some(previous) = previous {
+            if self.pack.try_place_hit(drum, hit, previous).is_err() {
+                self.note = Note::Problem("That drum slot is full.".into());
+                return;
+            }
+        }
+        self.select_pad(dest);
+        self.note = Note::None;
     }
 
     fn shift_octave(&mut self, direction: i32) {
@@ -1828,6 +2092,33 @@ impl LoaderApp {
                         });
                     });
                 if !open {
+                    self.prompt = Prompt::None;
+                }
+            }
+            Prompt::ReplaceBackup(ref path) => {
+                let mut open = true;
+                let mut replace = false;
+                let mut cancel = false;
+                let source = path.clone();
+                egui::Window::new("Replace the pads?")
+                    .collapsible(false)
+                    .resizable(false)
+                    .open(&mut open)
+                    .show(ctx, |ui| {
+                        ui.label("The pads already have sounds. This backup replaces them.");
+                        ui.horizontal(|ui| {
+                            if ui.button("Replace").clicked() {
+                                replace = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+                if replace {
+                    self.prompt = Prompt::None;
+                    self.start_backup(source);
+                } else if cancel || !open {
                     self.prompt = Prompt::None;
                 }
             }

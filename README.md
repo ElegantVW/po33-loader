@@ -25,7 +25,7 @@ The bar is the whole unit: 40 seconds, shared by every pad. A sound that would p
 
 Knock measures a file before it will send it.
 
-A file longer than 40 seconds is a whole-machine transfer. So is a file whose name contains "backup", even when the recording is short. It does not land on a pad. The melodic slots are inside that signal. They land only if the PO-33 is receiving: hold **write + sound + record** until the screen says `rcv`, check **Headphones are unplugged**, and press **Send this transfer**. `End` means it landed. `Err` means try again. A receive erases the samples and patterns already on the unit. Knock asks before it sends.
+A file longer than 40 seconds is a whole-machine transfer. So is a file whose name contains "backup", even when the recording is short. Clicking it decodes the backup onto the sixteen pads: melodic sounds on 1–8, drum slices on 9–16. The raw signal is not played through the speakers. Drag a pad onto another pad to move it, or drop it outside the squares to remove it. Drop a short sound on a pad to add it. **Send this transfer** still sends the original file unchanged. The melodic slots land on the unit only if it is receiving: hold **write + sound + record** until the screen says `rcv`, check **Headphones are unplugged**, and press **Send this transfer**. `End` means it landed. `Err` means try again. A receive erases the samples and patterns already on the unit. Knock asks before it sends. **Send** on a pad plays that pad only.
 
 A file of 40 seconds or less, and not named as a backup, is one sound. **Send this pad** plays that pad only. Hold **record** and the same key, from 1 to 16. The other slots on the unit stay.
 
@@ -36,7 +36,7 @@ A file of 40 seconds or less, and not named as a backup, is one sound. **Send th
 
 ## Draw
 
-Each pad keeps its own clip: an instrument, its knobs, and the notes. **B** is Draw and **V** is Select on the roll. **Ctrl+Z** undoes a finished gesture. **Use in slot** bakes the clip into that pad. One drawn note becomes a scale on the PO-33, and key 5 plays the original pitch. A drawn chord or riff stays that shape on every key. A drum clip can go **To pads** or **Bounce loop**.
+Each pad keeps its own clip: an instrument, its knobs, and the notes. **Keys** (shortcut **M**) holds the letter keys as one chord. **Piano** shows one octave; shift-click latches a key. With the pencil on, releasing the chord writes it on the first empty step. With the arrow on, the chord is only heard. **B** is Draw and **V** is Select on the roll. **Ctrl+Z** undoes a finished gesture. **Use in slot** bakes the clip into that pad. One drawn note becomes a scale on the PO-33, and key 5 plays the original pitch. A drawn chord or riff stays that shape on every key. A drum clip can go **To pads** or **Bounce loop**.
 
 The presets start in a lo-fi pocket: suitcase, stab, and soft Rhodes, an upright, a detuned saw pad, a soft resonant bass, a sine sub, a muted pluck, a bell pluck, an 808, and a drum rack.
 

@@ -1810,6 +1810,7 @@ name = "knock"
 version = "0.2.0"
 dependencies = [
  "audioadapter-buffers",
+ "cc",
  "cpal",
  "directories",
  "eframe",
