@@ -227,55 +227,6 @@ impl eframe::App for LoaderApp {
         self.play_computer_keys(ui);
 
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.colored_label(MARK, egui::RichText::new("Knock").size(28.0));
-            ui.label("Sixteen pads for a PO-33. A short sound goes on one pad. A long transfer is the whole machine.");
-            ui.add_space(8.0);
-
-            ui.horizontal(|ui| {
-                let folder = self
-                    .config
-                    .folder
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "No folder chosen".to_string());
-                ui.label(folder);
-                if ui.button("Choose folder").clicked() {
-                    self.choose_folder();
-                }
-            });
-            if let Some(err) = &self.folder_error {
-                ui.colored_label(egui::Color32::from_rgb(180, 40, 40), err);
-            }
-
-            ui.horizontal(|ui| {
-                ui.label("Listen on");
-                let selected = self
-                    .config
-                    .device
-                    .clone()
-                    .unwrap_or_else(|| "No output device".to_string());
-                egui::ComboBox::from_id_salt("output-device")
-                    .selected_text(selected)
-                    .show_ui(ui, |ui| {
-                        for name in &self.devices {
-                            if ui
-                                .selectable_label(self.config.device.as_deref() == Some(name), name)
-                                .clicked()
-                            {
-                                self.config.device = Some(name.clone());
-                                save_config(&self.config);
-                            }
-                        }
-                    });
-                if ui.button("Refresh devices").clicked() {
-                    self.reload_devices();
-                }
-            });
-            if let Some(err) = &self.device_error {
-                ui.colored_label(egui::Color32::from_rgb(180, 40, 40), err);
-            }
-
-            ui.add_space(6.0);
             self.face(ui, &snap);
         });
 
@@ -286,48 +237,141 @@ impl eframe::App for LoaderApp {
 impl LoaderApp {
     fn face(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         self.take_drops(ui);
-        ui.label("PO-33 memory");
-        ui.add(egui::ProgressBar::new(self.pack.fraction()).text(self.pack.memory_label()));
+        self.control_bar(ui, snap);
         self.note_line(ui);
 
         let width = ui.available_width();
         let height = ui.available_height();
-        let browser = 300.0_f32.min(width * 0.32);
-        let stage = (width - browser).max(0.0);
+        let browser = 300.0_f32.min(width * 0.30).max(220.0);
+        let main_w = (width - browser - 12.0).max(80.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, height),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(browser, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(browser);
+                        ui.set_min_height(height);
+                        ui.set_max_height(height);
+                        self.file_column(ui, snap);
+                    },
+                );
+                ui.separator();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(main_w, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(main_w);
+                        ui.set_min_height(height);
+                        self.main_column(ui, snap, main_w, height);
+                    },
+                );
+            },
+        );
+    }
+
+    /// Pads on top of the right column. Draw opens the roll under them, the way Live opens a clip under the session.
+    fn main_column(&mut self, ui: &mut egui::Ui, snap: &Snapshot, width: f32, height: f32) {
+        ui.set_max_height(height);
+        if !self.drawing {
+            self.session(ui, width);
+            return;
+        }
+        let detail_h = (height * 0.48).clamp(220.0, (height - 180.0).max(220.0));
+        let session_h = (height - detail_h - 6.0).max(120.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, session_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_max_width(width);
+                self.session(ui, width);
+            },
+        );
+        ui.separator();
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, detail_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_max_width(width);
+                ui.set_min_height(detail_h);
+                self.design_view(ui, snap, width);
+            },
+        );
+    }
+
+    fn session(&mut self, ui: &mut egui::Ui, width: f32) {
+        let drum = self
+            .selected_slot
+            .is_some_and(|slot| slot >= kit::MELODIC_SLOTS);
+        let hit_h = if drum { 40.0 } else { 0.0 };
+        let pads_h = (ui.available_height() - hit_h).max(40.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, pads_h),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                ui.set_max_width(width);
+                self.pad_grid(ui, width);
+            },
+        );
+        if drum {
+            self.hit_row(ui, width);
+        }
+    }
+
+    fn control_bar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(browser, height),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| self.file_column(ui, snap),
+            ui.spacing_mut().slider_width = 72.0;
+            ui.add_sized(
+                [150.0, 18.0],
+                egui::ProgressBar::new(self.pack.fraction()).text(self.pack.memory_label()),
             );
-            ui.allocate_ui_with_layout(
-                egui::vec2(stage, height),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    self.pad_grid(ui);
-                    if let Some(slot) = self.selected_slot {
-                        if slot >= kit::MELODIC_SLOTS {
-                            self.hit_squares(ui, slot);
-                        }
-                    }
-                    let detail_h = ui.available_height();
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(stage, detail_h),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            if self.drawing {
-                                ui.set_max_width(stage);
-                                self.design_view(ui, snap, stage);
-                            } else if let Some(slot) = self.selected_slot {
-                                ui.label(format!("Pad {}.", slot + 1));
-                            } else {
-                                ui.label("Choose a pad.");
-                            }
-                        },
-                    );
-                },
+            ui.add(
+                egui::Slider::new(&mut self.tempo, 70.0..=140.0)
+                    .integer()
+                    .text("Tempo"),
             );
+            ui.add(
+                egui::Slider::new(&mut self.swing, 0.5..=0.66)
+                    .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
+                    .text("Swing"),
+            );
+            if ui
+                .add_enabled(!snap.is_busy(), egui::Button::new("Play"))
+                .clicked()
+            {
+                self.play_song();
+            }
+            if ui
+                .add_enabled(snap.is_busy(), egui::Button::new("Stop"))
+                .clicked()
+            {
+                self.player.stop();
+            }
+            if ui
+                .add_enabled(!snap.is_busy(), egui::Button::new("Listen"))
+                .clicked()
+            {
+                if self.drawing {
+                    self.listen_roll();
+                } else {
+                    self.listen_slot();
+                }
+            }
+            let status = snap.label();
+            if !status.is_empty() {
+                ui.label(status);
+            }
+            let spare = ui.available_width() - 64.0;
+            if spare > 0.0 {
+                ui.add_space(spare);
+            }
+            ui.toggle_value(&mut self.drawing, "Draw");
         });
+        if snap.show_bar() {
+            ui.add(egui::ProgressBar::new(snap.fraction()).show_percentage());
+        }
     }
 
     fn note_line(&self, ui: &mut egui::Ui) {
@@ -380,34 +424,44 @@ impl LoaderApp {
             .position(|rect| rect.contains(pos))
     }
 
-    fn pad_grid(&mut self, ui: &mut egui::Ui) {
-        const PAD: f32 = 76.0;
-        const GAP: f32 = 8.0;
+    fn pad_grid(&mut self, ui: &mut egui::Ui, width: f32) {
+        let width = width.min(ui.available_width());
+        let height = ui.available_height().max(40.0);
+        let label_w = 72.0;
+        let gap = 8.0;
+        let by_w = ((width - label_w - gap * 3.0) / 4.0).max(32.0);
+        let by_h = ((height - gap * 4.0) / 4.0).max(32.0);
+        let pad = by_w.min(by_h).min(160.0);
+        let grid_w = label_w + pad * 4.0 + gap * 3.0;
+        let spare = ((width - grid_w) / 2.0).max(0.0);
         const ROWS: [[usize; 4]; 4] = [
             [12, 13, 14, 15],
             [8, 9, 10, 11],
             [4, 5, 6, 7],
             [0, 1, 2, 3],
         ];
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.add_space(PAD * 0.35);
-                ui.label("drums");
-                ui.add_space(PAD + GAP + 8.0);
-                ui.label("melodic");
-            });
-            ui.vertical(|ui| {
-                for row in ROWS {
-                    ui.horizontal(|ui| {
-                        for slot in row {
-                            self.paint_pad(ui, slot, PAD);
-                            ui.add_space(GAP);
+        for (index, row) in ROWS.into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                if spare > 0.0 {
+                    ui.add_space(spare);
+                }
+                let caption = if index < 2 { "drums" } else { "melodic" };
+                ui.allocate_ui_with_layout(
+                    egui::vec2(label_w, pad),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if index == 0 || index == 2 {
+                            ui.label(caption);
                         }
-                    });
-                    ui.add_space(GAP);
+                    },
+                );
+                for slot in row {
+                    self.paint_pad(ui, slot, pad);
+                    ui.add_space(gap);
                 }
             });
-        });
+            ui.add_space(gap);
+        }
     }
 
     fn paint_pad(&mut self, ui: &mut egui::Ui, slot: usize, size: f32) {
@@ -461,38 +515,32 @@ impl LoaderApp {
 
     fn file_column(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let column_h = ui.available_height();
-        ui.vertical(|ui| {
-        ui.label("Pack output");
-        let transfer = self
-            .config
-            .transfer
-            .clone()
-            .unwrap_or_else(|| "No pack output".to_string());
-        egui::ComboBox::from_id_salt("pack-output")
-            .selected_text(transfer)
-            .show_ui(ui, |ui| {
-                for name in &self.devices {
-                    if ui
-                        .selectable_label(self.config.transfer.as_deref() == Some(name), name)
-                        .clicked()
-                    {
-                        self.config.transfer = Some(name.clone());
-                        save_config(&self.config);
-                    }
-                }
-            });
-        ui.add_space(6.0);
-        ui.label("Files");
-        let list_h = (column_h - 250.0).max(80.0);
+        if let Some(err) = &self.folder_error {
+            ui.colored_label(egui::Color32::from_rgb(180, 40, 40), err);
+        }
+        if let Some(err) = &self.device_error {
+            ui.colored_label(egui::Color32::from_rgb(180, 40, 40), err);
+        }
+        ui.horizontal(|ui| {
+            ui.label("Files");
+            if ui.button("Choose folder").clicked() {
+                self.choose_folder();
+            }
+        });
+        // Header, the file buttons, and the routing block stay inside the column. The list takes what is left.
+        let footer_h = 248.0;
+        let list_h = (column_h - footer_h - 8.0).max(36.0);
         egui::ScrollArea::vertical()
             .id_salt("pack-files")
             .max_height(list_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 if self.config.folder.is_none() {
-                    ui.label("Choose a folder. Knock lists audio files there and one folder down.");
+                    ui.label("Choose a folder.");
                 } else if self.files.is_empty() {
-                    ui.label("No wav, flac, aiff, ogg, or mp3 files in that folder.");
+                    ui.label("No audio files in that folder.");
                 }
                 for file in &self.files {
                     let on = self.selected.as_ref() == Some(&file.path);
@@ -502,128 +550,133 @@ impl LoaderApp {
                     }
                 }
             });
-
-        if let Some(path) = self.selected.clone() {
-            match self.classify(&path) {
-                Ok(scan::TransferKind::WholeMachine) => {
-                    ui.add_space(6.0);
-                    ui.label(self.whole_line(&path));
-                    let can_send = self.ears_clear
-                        && self.config.transfer.is_some()
-                        && !snap.is_busy();
-                    if ui
-                        .add_enabled(can_send, egui::Button::new("Send this transfer"))
-                        .clicked()
-                    {
-                        self.prompt = Prompt::Wipe;
-                    }
-                }
-                Ok(scan::TransferKind::OnePad) => {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        let can_preview = self.config.device.is_some() && !snap.is_busy();
-                        if ui
-                            .add_enabled(can_preview, egui::Button::new("Preview"))
-                            .clicked()
-                        {
-                            self.preview_file(path.clone());
-                        }
-                        if ui.button("Put this file on the pad").clicked() {
-                            self.put_file(path);
-                        }
-                    });
-                }
-                Err(err) => {
-                    ui.colored_label(egui::Color32::from_rgb(180, 40, 40), err);
-                }
-            }
-        }
-
-        ui.add_space(6.0);
+        ui.separator();
         ui.horizontal(|ui| {
-            if ui.button("Put a sound here").clicked() {
-                if self.selected_slot.is_none() {
-                    self.note = Note::Problem("Choose a pad first.".into());
-                } else if let Some(path) = self.pick_audio() {
-                    self.put_file(path);
-                }
-            }
-            let filled = self.selected_slot.is_some_and(|slot| self.slot_has_audio(slot));
+            let can_preview = self.selected.clone().is_some_and(|path| {
+                matches!(self.classify(&path), Ok(scan::TransferKind::OnePad))
+            }) && self.config.device.is_some()
+                && !snap.is_busy();
             if ui
-                .add_enabled(filled, egui::Button::new("Clear pad"))
+                .add_enabled(can_preview, egui::Button::new("Preview"))
                 .clicked()
             {
+                if let Some(path) = self.selected.clone() {
+                    self.preview_file(path);
+                }
+            }
+            if ui.button("Put on pad").clicked() {
+                if let Some(path) = self.selected.clone() {
+                    self.put_file(path);
+                } else {
+                    self.note = Note::Problem("Choose a file first.".into());
+                }
+            }
+            if ui.button("Clear pad").clicked() {
                 if let Some(slot) = self.selected_slot {
                     self.clear_pad(slot);
                 }
             }
-            ui.toggle_value(&mut self.drawing, "Draw");
         });
+        self.browser_footer(ui, snap);
+    }
 
+    fn browser_footer(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        ui.separator();
+        ui.checkbox(&mut self.ears_clear, "Headphones are unplugged");
+        let width = ui.available_width();
+        let transfer = self
+            .config
+            .transfer
+            .clone()
+            .unwrap_or_else(|| "No pack output".to_string());
         ui.horizontal(|ui| {
-            let can_listen = self
-                .selected_slot
-                .is_some_and(|slot| self.slot_has_audio(slot))
-                && self.config.device.is_some()
-                && !snap.is_busy();
-            if ui
-                .add_enabled(can_listen, egui::Button::new("Listen"))
-                .clicked()
-            {
-                self.listen_slot();
-            }
-            let can_send = self
-                .selected_slot
-                .is_some_and(|slot| self.slot_has_audio(slot))
-                && self.ears_clear
-                && self.config.transfer.is_some()
-                && !snap.is_busy();
-            if ui
-                .add_enabled(can_send, egui::Button::new("Send this pad"))
-                .clicked()
-            {
-                self.send_pad();
-            }
-            if ui
-                .add_enabled(snap.is_busy(), egui::Button::new("Stop"))
-                .clicked()
-            {
-                self.player.stop();
-            }
-            ui.checkbox(&mut self.ears_clear, "Headphones are unplugged");
+            ui.label("Out");
+            egui::ComboBox::from_id_salt("pack-output")
+                .selected_text(transfer)
+                .width((width - 36.0).max(80.0))
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for name in &self.devices {
+                        if ui
+                            .selectable_label(self.config.transfer.as_deref() == Some(name), name)
+                            .clicked()
+                        {
+                            self.config.transfer = Some(name.clone());
+                            save_config(&self.config);
+                        }
+                    }
+                });
         });
-        if snap.show_bar() {
-            ui.add(egui::ProgressBar::new(snap.fraction()).show_percentage());
-        }
-        let status = snap.label();
-        if !status.is_empty() {
-            ui.label(status);
-        }
-
-        ui.add_space(8.0);
+        let listen = self
+            .config
+            .device
+            .clone()
+            .unwrap_or_else(|| "No output device".to_string());
         ui.horizontal(|ui| {
-            ui.label("Pack name");
-            ui.text_edit_singleline(&mut self.pack_name);
+            ui.label("Hear");
+            egui::ComboBox::from_id_salt("output-device")
+                .selected_text(listen)
+                .width((width - 44.0).max(80.0))
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for name in &self.devices {
+                        if ui
+                            .selectable_label(self.config.device.as_deref() == Some(name), name)
+                            .clicked()
+                        {
+                            self.config.device = Some(name.clone());
+                            save_config(&self.config);
+                        }
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            let whole = self.selected.clone().is_some_and(|path| {
+                matches!(self.classify(&path), Ok(scan::TransferKind::WholeMachine))
+            });
+            if whole {
+                let can_send = self.ears_clear && self.config.transfer.is_some() && !snap.is_busy();
+                if ui
+                    .add_enabled(can_send, egui::Button::new("Send this transfer"))
+                    .clicked()
+                {
+                    self.prompt = Prompt::Wipe;
+                }
+            } else {
+                let can_send = self
+                    .selected_slot
+                    .is_some_and(|slot| self.slot_has_audio(slot))
+                    && self.ears_clear
+                    && self.config.transfer.is_some()
+                    && !snap.is_busy();
+                if ui
+                    .add_enabled(can_send, egui::Button::new("Send"))
+                    .clicked()
+                {
+                    self.send_pad();
+                }
+            }
+            if ui.button("Refresh").clicked() {
+                self.reload_devices();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Pack");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.pack_name).desired_width((width - 120.0).max(60.0)),
+            );
             if ui.button("Save pack").clicked() {
                 self.save_pack();
             }
         });
+        ui.horizontal(|ui| {
+            if ui.button("Open clips").clicked() {
+                self.open_clips();
+            }
+            if ui.button("Use in slot").clicked() {
+                self.use_in_slot();
+            }
         });
-    }
-
-    fn whole_line(&self, path: &Path) -> String {
-        let seconds = self
-            .length_cache
-            .as_ref()
-            .filter(|(cached, _)| cached == path)
-            .map(|(_, seconds)| *seconds);
-        match seconds {
-            Some(seconds) if seconds > 40.0 => format!(
-                "This is the whole machine ({}). The melodic slots are inside it. They land only if the PO-33 is receiving. Recording it onto one pad stores the signal as noise.",
-                clock(seconds)
-            ),
-            _ => "This file is a whole-machine transfer. The melodic slots are inside it. They land only if the PO-33 is receiving. Recording it onto one pad stores the signal as noise.".into(),
-        }
     }
 
     fn classify(&mut self, path: &Path) -> Result<scan::TransferKind, String> {
@@ -738,51 +791,45 @@ impl LoaderApp {
         }
     }
 
-    fn hit_squares(&mut self, ui: &mut egui::Ui, slot: usize) {
+    fn hit_row(&mut self, ui: &mut egui::Ui, width: f32) {
+        let Some(slot) = self.selected_slot else {
+            return;
+        };
+        if slot < kit::MELODIC_SLOTS {
+            return;
+        }
         let drum = slot - kit::MELODIC_SLOTS;
-        ui.label(format!("Hits in pad {}", slot + 1));
-        for row in 0..4 {
-            ui.horizontal(|ui| {
-                for col in 0..4 {
-                    let hit = row * 4 + col;
-                    let filled = self
-                        .pack
-                        .drum(drum)
-                        .and_then(|kit| kit.get(hit))
-                        .is_some();
-                    let mut button = egui::Button::new(
-                        egui::RichText::new(format!("{}", hit + 1)).color(if filled {
-                            GROUND
-                        } else {
-                            PAPER
-                        }),
-                    )
-                    .min_size(egui::vec2(44.0, 32.0))
-                    .fill(if filled { LIT } else { DIM });
-                    if self.chosen_hit == Some(hit) {
-                        button = button.stroke(egui::Stroke::new(2.0, MARK));
-                    }
-                    if ui.add(button).clicked() {
-                        self.chosen_hit = Some(hit);
-                    }
-                }
+        let gap = 4.0;
+        let hit_w = ((width - 70.0 - gap * 15.0) / 16.0).clamp(16.0, 42.0);
+        ui.horizontal(|ui| {
+            ui.allocate_ui(egui::vec2(70.0, hit_w), |ui| {
+                ui.label("hits");
             });
-        }
-        let can_clear = self.chosen_hit.is_some_and(|hit| {
-            self.pack
-                .drum(drum)
-                .and_then(|kit| kit.get(hit))
-                .is_some()
-        });
-        if ui
-            .add_enabled(can_clear, egui::Button::new("Clear hit"))
-            .clicked()
-        {
-            if let Some(hit) = self.chosen_hit {
-                self.pack.clear_hit(drum, hit);
-                self.note = Note::None;
+            for hit in 0..kit::PADS {
+                let filled = self
+                    .pack
+                    .drum(drum)
+                    .and_then(|kit| kit.get(hit))
+                    .is_some();
+                let mut button = egui::Button::new(
+                    egui::RichText::new(format!("{}", hit + 1)).color(if filled { GROUND } else { PAPER }),
+                )
+                .min_size(egui::vec2(hit_w, 28.0))
+                .fill(if filled { LIT } else { DIM });
+                if self.chosen_hit == Some(hit) {
+                    button = button.stroke(egui::Stroke::new(2.0, MARK));
+                }
+                if ui.add(button).clicked() {
+                    self.chosen_hit = Some(hit);
+                }
             }
-        }
+            if ui.button("Clear hit").clicked() {
+                if let Some(hit) = self.chosen_hit {
+                    self.pack.clear_hit(drum, hit);
+                    self.note = Note::None;
+                }
+            }
+        });
     }
 
     fn place_on_hit(&mut self, path: PathBuf, slot: usize, hit: usize) {
@@ -833,17 +880,6 @@ impl LoaderApp {
                 .drum(slot - kit::MELODIC_SLOTS)
                 .is_some_and(|kit| !kit.is_empty())
         }
-    }
-
-    fn pick_audio(&self) -> Option<PathBuf> {
-        let mut dialog = rfd::FileDialog::new().set_title("Add a sound").add_filter(
-            "Audio",
-            &["wav", "wave", "flac", "aiff", "aif", "ogg", "mp3"],
-        );
-        if let Some(folder) = &self.config.folder {
-            dialog = dialog.set_directory(folder);
-        }
-        dialog.pick_file()
     }
 
     fn listen_slot(&mut self) {
@@ -909,124 +945,97 @@ impl LoaderApp {
 
 impl LoaderApp {
     fn design_view(&mut self, ui: &mut egui::Ui, snap: &Snapshot, width: f32) {
-                ui.set_max_width(width);
-                ui.spacing_mut().slider_width = 88.0;
-                ui.horizontal_wrapped(|ui| {
-                    for preset in tone::Preset::ALL {
-                        let current = self.clips[self.design_slot].tone.preset;
-                        if ui.selectable_label(current == preset, preset.label()).clicked() {
-                            self.clips[self.design_slot].tone.preset = preset;
-                            self.clips[self.design_slot].tone.apply_preset();
-                        }
-                    }
-                });
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().slider_width = 88.0;
-                    self.tone_knobs(ui);
-                });
-                ui.horizontal_wrapped(|ui| {
-                    let draw = self.tool == Tool::Draw;
-                    if ui.selectable_label(draw, "Draw").clicked() {
-                        self.tool = Tool::Draw;
-                    }
-                    if ui.selectable_label(!draw, "Select").clicked() {
-                        self.tool = Tool::Select;
-                    }
-                    ui.label("Grid");
-                    for (grid, label) in [(1u8, "1/16"), (2, "1/8"), (4, "1/4")] {
-                        if ui.selectable_label(self.grid == grid, label).clicked() {
-                            self.grid = grid;
-                        }
-                    }
-                    ui.toggle_value(&mut self.fold, "Fold");
-                });
-                ui.add(
-                    egui::Slider::new(&mut self.tempo, 70.0..=140.0)
-                        .integer()
-                        .text("Tempo"),
+        let height = ui.available_height().max(80.0);
+        let knobs_w = 248.0_f32.min(width * 0.34);
+        let roll_w = (width - knobs_w - 8.0).max(80.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, height),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(knobs_w, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_max_width(knobs_w);
+                        egui::ScrollArea::vertical()
+                            .id_salt("clip-box")
+                            .max_height(height)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_max_width(knobs_w - 12.0);
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                ui.horizontal_wrapped(|ui| {
+                                    for preset in tone::Preset::ALL {
+                                        let current = self.clips[self.design_slot].tone.preset;
+                                        if ui
+                                            .selectable_label(current == preset, preset.label())
+                                            .clicked()
+                                        {
+                                            self.clips[self.design_slot].tone.preset = preset;
+                                            self.clips[self.design_slot].tone.apply_preset();
+                                        }
+                                    }
+                                });
+                                self.tone_knobs(ui);
+                                ui.horizontal_wrapped(|ui| {
+                                    let draw = self.tool == Tool::Draw;
+                                    if ui.selectable_label(draw, "Pencil").clicked() {
+                                        self.tool = Tool::Draw;
+                                    }
+                                    if ui.selectable_label(!draw, "Arrow").clicked() {
+                                        self.tool = Tool::Select;
+                                    }
+                                    for (grid, label) in [(1u8, "1/16"), (2, "1/8"), (4, "1/4")] {
+                                        if ui.selectable_label(self.grid == grid, label).clicked() {
+                                            self.grid = grid;
+                                        }
+                                    }
+                                    ui.toggle_value(&mut self.fold, "Fold");
+                                });
+                                let drums = self.clips[self.design_slot].tone.preset.is_drums();
+                                let drum_slot = self.design_slot >= kit::MELODIC_SLOTS;
+                                ui.horizontal_wrapped(|ui| {
+                                    if !drums && ui.button("Minor 7").clicked() {
+                                        self.stamp_chord(false);
+                                    }
+                                    if !drums && ui.button("Minor 9").clicked() {
+                                        self.stamp_chord(true);
+                                    }
+                                    if ui.button("Clear").clicked() {
+                                        self.clear_roll();
+                                    }
+                                    if drums && drum_slot && ui.button("To pads").clicked() {
+                                        self.bake_pads();
+                                    }
+                                    if drums && ui.button("Bounce").clicked() {
+                                        self.bounce();
+                                    }
+                                    if ui.button("Lower").clicked() {
+                                        self.shift_octave(-1);
+                                    }
+                                    if ui.button("Higher").clicked() {
+                                        self.shift_octave(1);
+                                    }
+                                });
+                            });
+                    },
                 );
-                ui.add(
-                    egui::Slider::new(&mut self.swing, 0.5..=0.66)
-                        .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
-                        .text("Swing"),
+                ui.allocate_ui_with_layout(
+                    egui::vec2(roll_w, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_max_width(roll_w);
+                        ui.set_min_height(height);
+                        let playhead = if snap.looping && snap.is_playing() {
+                            Some(snap.fraction())
+                        } else {
+                            None
+                        };
+                        self.paint_roll(ui, playhead, height);
+                    },
                 );
-
-                let drums = self.clips[self.design_slot].tone.preset.is_drums();
-                ui.horizontal_wrapped(|ui| {
-                    if !drums && ui.button("Minor 7").clicked() {
-                        self.stamp_chord(false);
-                    }
-                    if !drums && ui.button("Minor 9").clicked() {
-                        self.stamp_chord(true);
-                    }
-                    if ui.button("Clear").clicked() {
-                        self.clear_roll();
-                    }
-                });
-                ui.label(if self.tool == Tool::Draw {
-                    "Draw on the grid. Drag right to lengthen a note. B draws. V selects."
-                } else {
-                    "Click a note to select it. Shift-click adds. Drag the body to move, or the right edge to change the length."
-                });
-                let playhead = if snap.looping && snap.is_playing() {
-                    Some(snap.fraction())
-                } else {
-                    None
-                };
-                let roll_h = (ui.available_height() - 72.0).max(80.0);
-                self.paint_roll(ui, playhead, roll_h);
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Keys from {}", note_name(self.key_root)));
-                    if ui.button("Lower").clicked() {
-                        self.shift_octave(-1);
-                    }
-                    if ui.button("Higher").clicked() {
-                        self.shift_octave(1);
-                    }
-                    for semis in 0..13 {
-                        let pitch = self.key_root + semis;
-                        if ui.button(note_name(pitch)).clicked() {
-                            self.preview_pitch(pitch);
-                        }
-                    }
-                });
-
-                let drums = self.clips[self.design_slot].tone.preset.is_drums();
-                let drum_slot = self.design_slot >= kit::MELODIC_SLOTS;
-                ui.horizontal_wrapped(|ui| {
-                    if drums && drum_slot && ui.button("To pads").clicked() {
-                        self.bake_pads();
-                    }
-                    if drums && ui.button("Bounce loop").clicked() {
-                        self.bounce();
-                    }
-                    if !drums && ui.button("Use in slot").clicked() {
-                        self.use_in_slot();
-                    }
-                    if ui
-                        .add_enabled(!snap.is_busy(), egui::Button::new("Listen"))
-                        .clicked()
-                    {
-                        self.listen_roll();
-                    }
-                    if ui
-                        .add_enabled(!snap.is_busy(), egui::Button::new("Play"))
-                        .clicked()
-                    {
-                        self.play_song();
-                    }
-                    if ui
-                        .add_enabled(snap.is_busy(), egui::Button::new("Stop"))
-                        .clicked()
-                    {
-                        self.player.stop();
-                    }
-                    if ui.button("Open clips").clicked() {
-                        self.open_clips();
-                    }
-                });
+            },
+        );
     }
 
     fn design_keys(&mut self, ui: &mut egui::Ui) {
@@ -1378,7 +1387,7 @@ impl LoaderApp {
         } else {
             roll_rows(&self.clips[slot].roll, drums, self.fold)
         };
-        let cell_w = ((ui.available_width() - LABEL_W - 8.0) / f32::from(tone::STEPS)).clamp(8.0, 18.0);
+        let cell_w = ((ui.available_width() - LABEL_W - 8.0) / f32::from(tone::STEPS)).max(10.0);
         let size = egui::vec2(
             LABEL_W + f32::from(tone::STEPS) * cell_w,
             rows.len() as f32 * CELL_H,
@@ -1390,6 +1399,11 @@ impl LoaderApp {
             .max_width(ui.available_width())
             .show(ui, |ui| {
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    egui::Color32::from_rgb(0x12, 0x06, 0x0c),
+                );
                 let clip = ui.clip_rect();
                 self.edit_roll(ui, rect, clip, &rows, cell_w);
                 let selected = self.selection.clone();
@@ -1850,11 +1864,6 @@ impl LoaderApp {
             }
         }
     }
-}
-
-fn clock(seconds: f64) -> String {
-    let total = seconds.round().max(0.0) as u64;
-    format!("{}:{:02}", total / 60, total % 60)
 }
 
 fn trim_name(name: &str, max: usize) -> String {
