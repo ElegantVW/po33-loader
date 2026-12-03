@@ -580,7 +580,11 @@ impl LoaderApp {
             .id_salt("pack-files")
             .max_height(list_h)
             .auto_shrink([false, false])
-            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+            .scroll_source(egui::scroll_area::ScrollSource {
+                scroll_bar: true,
+                drag: egui::scroll_area::DragScroll::Never,
+                mouse_wheel: true,
+            })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
